@@ -53,11 +53,9 @@ jobs:
     name: publish ${{ needs.verify.outputs.version }} to npm
     needs: verify
     runs-on: ubuntu-latest
-    # A GitHub environment scopes the npm credential and lets you require a
-    # manual approval. GitHub creates it implicitly on first use, so this works
-    # with no setup. If you configure npm trusted publishing instead, set the
-    # same environment name on npmjs.com — the OIDC subject includes it. Delete
-    # this line if you do not want either.
+    # The npm Trusted Publisher entry on npmjs.com must name this same
+    # environment: the OIDC subject includes it. GitHub creates it implicitly
+    # on first use, and it can also require a manual approval.
     environment: npm
     permissions:
       contents: write # create the GitHub release
@@ -91,20 +89,12 @@ jobs:
       # Tagging an already-published version is legitimate (it gives the version
       # a tag and a release page). Re-publishing it is not: npm rejects it, and
       # provenance cannot be rewritten. So skip the publish instead of failing.
-      - name: Configure npm authentication
+      # Trusted Publishing only: there is no registry token path, so a stray
+      # NPM_TOKEN secret can never silently replace the OIDC identity.
+      # It needs npm >= 11.5.1; Node 22.19 bundles npm 10.
+      - name: Upgrade npm for Trusted Publishing
         if: steps.registry.outputs.published == 'false'
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -n "${NPM_TOKEN}" ]; then
-            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > "$HOME/.npmrc"
-            echo "auth: npm access token (secrets.NPM_TOKEN)"
-          else
-            echo "auth: trusted publishing (OIDC), no token configured"
-            # Trusted publishing needs npm >= 11.5.1; Node 22.19 bundles npm 10.
-            npm install --global npm@^11.5.1
-          fi
+        run: npm install --global npm@^11.5.1
       - name: Publish to npm
         if: steps.registry.outputs.published == 'false'
         env:

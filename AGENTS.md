@@ -560,16 +560,11 @@ GitHub Release만 만든다. 이미 발행된 버전은 재발행이 거부되�
 
 **기본 브랜치는 `master`다.** `main`도 함께 트리거에 넣어 둔 건 이름을 바꿀 때 CI가 조용히 꺼지지 않게 하기 위함이다.
 
-발행 인증은 두 가지를 모두 지원한다 (`Configure npm authentication` 스텝):
+발행 인증은 **trusted publishing(OIDC)만** 쓴다. 워크플로에는 토큰 경로가 없으므로 `NPM_TOKEN` secret을 등록하지 마라(등록해도 쓰이지 않는다). 준비: npmjs.com의 패키지 설정에서 Trusted Publisher로 이 저장소와 **workflow 파일명 `release.yml`, environment `npm`**을 등록한다. npm >= 11.5.1이 필요해 워크플로(`Upgrade npm for Trusted Publishing` 스텝)가 자동으로 올린다.
 
-| 방식 | 준비 |
-| --- | --- |
-| **npm access token** | 저장소 secret `NPM_TOKEN`에 npm 토큰을 넣는다. 가장 간단하고 오늘 바로 동작한다 |
-| **trusted publishing (OIDC)** | 토큰이 없다. npmjs.com의 패키지 설정에서 Trusted Publisher로 이 저장소와 **workflow 파일명 `release.yml`, environment `npm`**을 등록한다. npm >= 11.5.1이 필요해 워크플로가 자동으로 올린다 |
+Trusted Publisher는 패키지가 npm에 존재한 뒤에만 설정할 수 있어서, 패키지를 처음 만들 때의 첫 발행만 로컬 `npm publish`로 해야 한다.
 
-장기 토큰이 없으므로 **trusted publishing이 더 낫다.** 다만 패키지가 npm에 존재한 뒤에만 설정할 수 있어서, 첫 발행은 토큰이나 로컬 `npm publish`로 해야 한다.
-
-**현재 이 저장소는 trusted publishing으로 동작한다** (secret 없음 → OIDC 경로). `0.1.1-rc.1`로 검증했고 다음이 확인되었다:
+**현재 이 저장소는 trusted publishing으로 동작한다.** `0.1.1-rc.1`로 검증했고 다음이 확인되었다:
 
 ```
 Publishing to https://registry.npmjs.org/ with tag next and public access
