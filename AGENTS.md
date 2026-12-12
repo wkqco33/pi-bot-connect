@@ -1,7 +1,7 @@
 # AGENTS.md
 
-이 문서는 **이 저장소에서 작업하는 모든 에이전트(사람 포함)를 위한 계약**이다.
-여기 적힌 규칙은 취향이 아니라 테스트로 강제되는 제약이다. 어기면 테스트가 깨진다.
+이 문서는 **이 저장소에서 작업하는 모든 에이전트(사람 포함)를 위한 계약**이다. 글로벌 지침이나 루트 `AGENTS.md`보다 이 문서가 우선한다(현재 세션의 사용자 직접 지시는 최우선).
+여기 적힌 규칙은 취향이 아니라 테스트로 강제되는 제약이다. 어기면 테스트가 깨진다. 패키지 매니저는 `npm`을 사용한다.
 
 ---
 
@@ -82,11 +82,11 @@ pi.on("tool_execution_start", async (event, ctx) => {
 
 **"이 `if`는 정책인가?"** → 그렇다면 코어로 옮기고 테스트를 쓴다.
 `src/index.ts`는 커버리지에서 제외되어 있으므로, 여기 있는 로직은 **아무도 지켜주지 않는다**.
-예외는 `src/index.test.ts`(배선 테스트 51개)다. 이 테스트는 팩토리를 가짜 `ExtensionAPI`로 구동해 **이벤트 이름·명령 등록·설정 오류 전파**를 검증한다. 로직을 검증하려는 테스트를 여기 추가하려 한다면, 그 로직을 먼저 코어로 옮겨라.
+예외는 `src/index.test.ts`(배선 테스트)다. 이 테스트는 팩토리를 가짜 `ExtensionAPI`로 구동해 **이벤트 이름·명령 등록·설정 오류 전파**를 검증한다. 로직을 검증하려는 테스트를 여기 추가하려 한다면, 그 로직을 먼저 코어로 옮겨라.
 
 ### R5. 보안 불변식을 깨지 않는다
 
-`docs/architecture.md` §3의 I1~I42(그 목록이 유일한 정본이다 — 여기 숫자가 낡았으면 문서를 믿어라). 특히:
+`docs/architecture.md` §3의 불변식(그 목록이 유일한 정본이다)을 지킨다. 특히:
 
 - **페어링 코드를 메신저로 보내지 마라.** 터미널에만 표시한다 (`pairingCodeNotice`만 코드를 렌더링한다)
 - **프롬프트 본문을 로그에 남기지 마라.** 로그에는 `reason`, `transport`, `deliverAs` 같은 메타데이터만
@@ -137,16 +137,16 @@ PI_BOT_CONNECT_DEBUG=1 pi -e ./src/index.ts   # 어댑터 로그 활성화
 ```text
 src/
 ├── index.ts                 [껍데기] pi 어댑터. 커버리지 제외. 정책 금지
-├── index.test.ts            배선 테스트 51개 — 가짜 ExtensionAPI로 팩토리를 구동
+├── index.test.ts            배선 테스트 — 가짜 ExtensionAPI로 팩토리를 구동
 ├── bridge.ts                오케스트레이션. 전송↔코어↔세션 연결 + 송신 파이프라인
-├── bridge.test.ts           74 테스트 — 전 구간 시나리오 (FakeTransport + FakeHost)
+├── bridge.test.ts           전 구간 시나리오 (FakeTransport + FakeHost)
 ├── config.ts                설정 파일 검증 (신뢰할 수 없는 입력)
 ├── LICENSE / CHANGELOG.md / .editorconfig   배포 메타데이터
 ├── .github/workflows/ci.yml  check(22.19·24) + 태그 기반 publish (액션은 SHA 고정)
 ├── file-store.ts            상태 영속화(원자적 쓰기, chmod 600). 세션별 격리
-├── file-store.test.ts       22 테스트 (실제 임시 디렉터리 사용)
+├── file-store.test.ts       상태 영속화 테스트 (실제 임시 디렉터리 사용)
 ├── lock.ts                  단일 인스턴스 락. O_EXCL + 생존/만료 회수 + 토큰 검증 해제
-├── lock.test.ts             17 테스트
+├── lock.test.ts             단일 인스턴스 락 테스트
 ├── core/                    ★ 완전 순수. 여기가 제품의 본체
 │   ├── types.ts             Envelope, Transport, BridgeConfig, Logger
 │   ├── router.ts            (envelope, state) → action[]. 모든 라우팅 결정
@@ -217,7 +217,7 @@ src/
 ### 4.1 새 기능 추가
 
 ```text
-1. docs/architecture.md의 불변식(I1~I12) 중 영향받는 것을 확인한다
+1. docs/architecture.md §3의 불변식 중 영향받는 것을 확인한다
 2. 실패하는 테스트를 쓴다 (어느 계층인지 먼저 정한다)
 3. npx vitest run -t "<테스트 이름>" 으로 실제 실패를 확인한다
 4. 최소 구현으로 통과시킨다
@@ -418,10 +418,10 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 <type>(<scope>): <동작 서술>
 
 예:
-test(core): add UTF-8 byte-budget chunking cases
-feat(core): keep pairing codes out of messenger payloads
-fix(bridge): route commands while the agent is busy
-docs(agents): document the transport conformance checklist
+test(core): UTF-8 바이트 예산 청킹 경계 케이스 추가
+feat(core): 메신저 페이로드에서 페어링 코드 제외
+fix(bridge): 에이전트 실행 중 원격 명령 라우팅 수정
+docs(agents): 전송 conformance 체크리스트 문서화
 ```
 
 `type`: `feat` | `fix` | `test` | `refactor` | `docs` | `chore`
@@ -433,56 +433,20 @@ docs(agents): document the transport conformance checklist
 - [ ] `npm run check` 통과
 - [ ] `core/`에 I/O나 숨은 시간/난수가 없다
 - [ ] `index.ts`에 정책이 들어가지 않았다
-- [ ] 보안 불변식(`docs/architecture.md` §3, I1~I42)이 유지된다
+- [ ] 보안 불변식(`docs/architecture.md` §3)이 유지된다
 - [ ] 새 동작마다 테스트가 있고, 테스트 이름이 동작을 서술한다
 - [ ] 필요하면 `docs/`가 갱신되었다
 
 ---
 
-## 10. 현재 상태
+## 10. 지원 범위 및 로드맵
 
-| 항목 | 상태 |
-| --- | --- |
-| 코어 (라우팅/페어링/리댁션/청킹/마크다운/다이제스트) | ✅ 완료, 테스트로 고정 |
-| 브리지 오케스트레이션 | ✅ 완료 |
-| 설정 검증 | ✅ 완료 |
-| pi 어댑터 셸 + 로컬 `/connect` 명령 | ✅ 완료 (배선 테스트 51개) |
-| 상태 영속화 (세션별 격리) | ✅ 완료 |
-| 단일 인스턴스 락 | ✅ 완료 |
-| `/connect doctor` | ✅ 완료 |
-| `/connect version` | ✅ 완료 (설치된 `package.json`을 런타임에 읽는다) |
-| **Discord 전송** | ✅ 완료 (봇 SDK 없이 게이트웨이 직접 구현) |
-| 테스트 | 765 통과 (35 파일) / typecheck 0 에러 |
-| **첨부(이미지) 전달** | ✅ 완료 (양쪽 capability 확인 + 다운로드 후 크기 재검사) |
-| **진행 상황 edit-in-place** | ✅ 완료 (턴당 카드 1개, 스로틀, 편집 실패 시 폴백) |
-| **추론 진행 카드 + typing** | ✅ 완료 (툴 없는 구간은 `thinking…`, 선택적 `typing()`은 베스트 에포트) |
-| **긴 응답 분할** | ✅ 완료 (전송 한도 단위로 분할, `maxChunks` 상한 + 잘림 안내) |
-| **의미 단위(헤딩) 분할** | ✅ 완료 (섹션 경계 우선, 헤딩 고아 없음, 펜스 원자성 + 초과 펜스 복구) |
-| **다이제스트 데이터 소스** | ✅ 완료 (브랜치 / 변경 파일 / 테스트 결과) |
-| **Telegram 전송** | ✅ 완료 (롱폴링, 4096 bytes, HTML, `lock.ts` 재사용) |
-| **RoboClaw gRPC 전송** | ✅ 완료 (사내망 gRPC 서버 호스팅, `ChatStream`, 피어 토큰 검증, 포트 락, 아웃바운드 버퍼링) |
-| **전송 conformance 키트** | ✅ 완료 (`transport-contract.test.ts`, Fake·Discord·Telegram·RoboClaw 4종 통과) |
-| **런타임 의존성** | ✅ 2개 — `@grpc/grpc-js`, `@grpc/proto-loader`. **RoboClaw 전용 예외로 확정**(그 외 0개). §11 참조 |
-| Slack 전송 | ❌ 미구현 |
-| **TODO를 다이제스트에 포함** | ✅ 완료 (`core/todo.ts`가 어시스턴트 체크리스트를 파싱) |
-| **송신 실패 격리 / 게이트웨이 재연결 / 요청 타임아웃·재시도** | ✅ 완료 (I30~I32) |
-| **원격 턴 도구 정책 + 승인 (`remoteToolPolicy`/`remoteToolApproval`)** | ✅ 완료 (I34, I39, G1) |
-| **rate limit + 감사 로그** | ✅ 완료 (I37, I38) |
-| **리플레이 하네스** | ✅ 완료 (`core/transcript.ts` + `transports/replay.ts`, I42) |
-| **브로드캐스트 정책 (`broadcast`)** | ✅ 완료 (I35) |
-| **리댁션 확장 + 규칙명 로깅** | ✅ 완료 (I36) |
-| npm 배포 | ✅ 0.6.0 공개. 다음 릴리스는 `package.json` 버전을 올려 `v<version>` 태그를 푸시하면 CI가 provenance와 함께 발행 |
-| CI / 릴리스 파이프라인 | ✅ `master` push + PR에서 CI, `v*` 태그에서 OIDC 발행. `0.1.1-rc.1`로 검증 완료 |
-| **실제 Discord 왕복** | ✅ 0.3.0에서 검증 (텍스트·이미지 프롬프트, 진행 카드, 긴 답변 분할) |
-| **다중 pi 인스턴스 (standby + 자동 인수)** | ✅ 완료 (락 보유를 `standby`로 분류, 한 줄 경고, 15초 재시도 인수, 상태 파일 병합) |
-
-전체 로드맵과 미해결 과제: `docs/architecture.md` §9, `docs/feasibility.md` §6.
-
-### 다음에 할 일 (권장 순서)
-
-1. **Slack 전송** — Socket Mode, mrkdwn, 4000자. `transport-contract.test.ts`에 harness 1개를 추가하고 `transports/index.ts`에 팩토리를 등록한다
-2. **단일 봇 + 다중 세션 브로커** (G3) — 별도 프로세스가 전송 연결을 소유하고 로컬 IPC로 세션에 라우팅한다. 세션↔대화 바인딩 정책을 먼저 결정해야 한다
-3. **맥락 병합** (G2) — 원격 턴을 로컬 TUI에 `pi.appendEntry`로 남길지
+- **지원 전송**: Discord (게이트웨이 직접 구현), Telegram (롱폴링), RoboClaw (gRPC 서버 호스팅). 모두 `transport-contract.test.ts` 통과.
+- **런타임 의존성**: `@grpc/grpc-js`, `@grpc/proto-loader` 2개(RoboClaw 전용 예외, 그 외 0개).
+- **미구현 / 다음 과제** (상세 로드맵은 `docs/architecture.md` §9, `docs/feasibility.md` §6):
+  1. **Slack 전송** — Socket Mode, mrkdwn, 4000자. `transport-contract.test.ts`에 harness 추가 + `transports/index.ts` 팩토리 등록
+  2. **단일 봇 + 다중 세션 브로커** (G3) — 별도 프로세스가 전송 연결을 소유하고 로컬 IPC로 세션 라우팅
+  3. **맥락 병합** (G2) — 원격 턴을 로컬 TUI에 `pi.appendEntry`로 남길지 결정
 
 ---
 
@@ -549,40 +513,16 @@ release 워크플로의 첫 job이 **태그와 `package.json` version이 다르�
 | `ci.yml` | `master`·`main` push, PR | Node 22.19와 24에서 `npm run check`, 그리고 `npm run pack:verify` |
 | `release.yml` | `v*` 태그 push | 태그↔version↔`private` 검증 → `npm run check` → `pack:verify` → 레지스트리에 이미 있는지 확인 → (없으면) `npm publish --provenance` → GitHub Release |
 
-`release.yml`은 **멱등하다.** 이미 npm에 있는 버전을 태그하면 발행을 건너뜀고
-GitHub Release만 만든다. 이미 발행된 버전은 재발행이 거부되고 provenance도 다시 쓸 수 없다.
-(그래서 손으로 발행한 버전에 나중에 태그를 붙이는 것이 안전하다.) GitHub Release 생성은
-이미 있으면 건너뛴다.
-
-**provenance는 CI 발행에만 붙는다.** 로컬 `npm publish`는 레지스트리 서명만 생긴다.
-서명된 출처가 필요하면 발행 전에 워크플로가 통과되어야 한다 — `npm audit signatures`로
-설치 트리를 감사할 수 있다.
-
-**기본 브랜치는 `master`다.** `main`도 함께 트리거에 넣어 둔 건 이름을 바꿀 때 CI가 조용히 꺼지지 않게 하기 위함이다.
-
-발행 인증은 **trusted publishing(OIDC)만** 쓴다. 워크플로에는 토큰 경로가 없으므로 `NPM_TOKEN` secret을 등록하지 마라(등록해도 쓰이지 않는다). 준비: npmjs.com의 패키지 설정에서 Trusted Publisher로 이 저장소와 **workflow 파일명 `release.yml`, environment `npm`**을 등록한다. npm >= 11.5.1이 필요해 워크플로(`Upgrade npm for Trusted Publishing` 스텝)가 자동으로 올린다.
-
-Trusted Publisher는 패키지가 npm에 존재한 뒤에만 설정할 수 있어서, 패키지를 처음 만들 때의 첫 발행만 로컬 `npm publish`로 해야 한다.
-
-**현재 이 저장소는 trusted publishing으로 동작한다.** `0.1.1-rc.1`로 검증했고 다음이 확인되었다:
-
-```
-Publishing to https://registry.npmjs.org/ with tag next and public access
-publish Signed provenance statement with source and build information from GitHub Actions
-publish Provenance statement published to transparency log: logIndex=…
-+ pi-bot-connect@0.1.1-rc.1
-```
-
-소비자 측 검증(`npm audit signatures`)도 통과하고, attestation에 `repo`·`workflow path`·`ref`가 기록된다.
-**environment 이름은 반드시 npmjs.com 설정과 일치해야 한다.** OIDC subject에 포함되므로
-불일치하면 발행이 거부된다 (`environment: npm`이면 npmjs.com도 `npm`).
+- `release.yml`은 멱등하다(이미 npm에 있는 버전은 발행을 건너뛰고 GitHub Release만 생성).
+- **provenance는 CI 발행에만 붙는다** (`npm audit signatures`로 감사 가능). 기본 브랜치는 `master`다.
+- 발행 인증은 **trusted publishing(OIDC)**만 사용한다(`NPM_TOKEN` 불필요, npmjs.com의 `release.yml` + `environment: npm` 설정과 일치해야 함).
 
 공급망 보호 조치 (바꾸지 말 것):
 
-- 액션은 **커밋 SHA로 고정**한다. `@v4` 같은 태그는 움직일 수 있다
-- **npm 캐시를 어디에도 쓰지 않는다.** 캐시 오염이 발행 경로로 들어오는 걸 막는다
+- 액션은 **커밋 SHA로 고정**한다 (`@v4` 등 가변 태그 금지)
+- **npm 캐시를 어디에도 쓰지 않는다**
 - `persist-credentials: false` — checkout이 토큰을 `.git/config`에 남기지 않게 한다
-- 발행은 태그에서만. 브랜치 push로는 발행되지 않는다
+- 발행은 태그에서만 수행한다
 
 ### 발행 전 체크리스트
 
