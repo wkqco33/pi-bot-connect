@@ -23,7 +23,7 @@ import type {
 	TransportHealthHandler,
 } from "../../core/types.js";
 import { DiscordGateway, systemScheduler, type GatewayScheduler, type SocketFactory } from "./gateway.js";
-import { DISCORD_DEFAULT_INTENTS, DISCORD_TRANSPORT_ID, normalizeDiscordMessage } from "./normalize.js";
+import { DISCORD_DEFAULT_INTENTS, DISCORD_TRANSPORT_ID, isAllowedDiscordAttachmentUrl, normalizeDiscordMessage } from "./normalize.js";
 import { DiscordRest, type DiscordApi } from "./rest.js";
 
 /** Discord's own CDN limit for a bot upload; used as the default download cap. */
@@ -188,6 +188,11 @@ export class DiscordTransport implements Transport {
 	 * not send the bot token to a second host.
 	 */
 	async fetchAttachment(attachment: InboundAttachment): Promise<FetchedAttachment> {
+		// The ref comes from the platform payload; only Discord's own CDN may be
+		// fetched with the user's network access.
+		if (!isAllowedDiscordAttachmentUrl(attachment.ref)) {
+			throw new Error("attachment is not on a Discord CDN host");
+		}
 		let response: Response;
 		try {
 			response = await this.fetchImpl(attachment.ref, { signal: AbortSignal.timeout(this.attachmentTimeoutMs) });

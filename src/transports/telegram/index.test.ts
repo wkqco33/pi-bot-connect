@@ -272,6 +272,24 @@ describe("TelegramTransport — typing and attachments", () => {
 			h.transport.fetchAttachment({ kind: "image", mediaType: "image/jpeg", ref: "file-1", sizeBytes: 500 }),
 		).rejects.toThrow(/over the 10 byte limit/);
 	});
+
+	it("redacts the bot token when the download host is unreachable", async () => {
+		const h = setup({
+			fetchImpl: () =>
+				Promise.reject(
+					new Error(`connect failed for https://api.telegram.org/file/bot${BOT_TOKEN}/photos/a.jpg`),
+				),
+		});
+		await startReady(h);
+		h.rest.files.set("file-1", "photos/a.jpg");
+
+		const failure = await h.transport
+			.fetchAttachment({ kind: "image", mediaType: "image/jpeg", ref: "file-1" })
+			.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).not.toContain(BOT_TOKEN);
+		expect((failure as Error).message).toContain("bot[redacted:telegram-token]");
+	});
 });
 
 describe("TelegramTransport — shutdown", () => {

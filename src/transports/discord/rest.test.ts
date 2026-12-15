@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DiscordRest } from "./rest.js";
 
@@ -9,6 +11,24 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("DiscordRest — typing indicator", () => {
+	it("sends a User-Agent built from the package manifest", async () => {
+		const manifest = JSON.parse(
+			readFileSync(fileURLToPath(new URL("../../../package.json", import.meta.url)), "utf8"),
+		) as { version: string };
+		let seen: string | undefined;
+		const rest = new DiscordRest({
+			token: "test-token",
+			fetchImpl: (_input, init) => {
+				seen = new Headers(init?.headers).get("user-agent") ?? undefined;
+				return Promise.resolve(new Response(null, { status: 204 }));
+			},
+		});
+
+		await rest.triggerTyping("chan-1");
+
+		expect(seen).toBe(`DiscordBot (https://github.com/wkqco33/pi-bot-connect, ${manifest.version})`);
+	});
+
 	it("POSTs to the channel typing endpoint", async () => {
 		const calls: Array<{ url: string; method: string }> = [];
 		const rest = new DiscordRest({

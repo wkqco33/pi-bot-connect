@@ -356,7 +356,11 @@ describe("DiscordTransport — diagnostics", () => {
 });
 
 describe("DiscordTransport — attachment download", () => {
-	const PNG_ATTACHMENT = { kind: "image", mediaType: "image/png", ref: "https://cdn.example/a1" } as const;
+	const PNG_ATTACHMENT = {
+		kind: "image",
+		mediaType: "image/png",
+		ref: "https://cdn.discordapp.com/attachments/1/2/a1.png",
+	} as const;
 	const bytes = new Uint8Array([1, 2, 3, 4]);
 
 	function imageResponse(
@@ -417,6 +421,27 @@ describe("DiscordTransport — attachment download", () => {
 	it("rejects when the attachment host cannot be reached", async () => {
 		const h = setup({ fetchImpl: () => Promise.reject(new Error("ENOTFOUND")) });
 		await expect(h.transport.fetchAttachment(PNG_ATTACHMENT)).rejects.toThrow(/could not reach/);
+	});
+
+	it("rejects an attachment URL that is not on Discord's CDN without fetching it", async () => {
+		let fetches = 0;
+		const h = setup({
+			fetchImpl: () => {
+				fetches++;
+				return Promise.resolve(imageResponse(bytes));
+			},
+		});
+		for (const ref of [
+			"https://evil.example/a1.png",
+			"http://cdn.discordapp.com/attachments/1/2/a1.png",
+			"file:///etc/passwd",
+			"a1",
+		]) {
+			await expect(
+				h.transport.fetchAttachment({ kind: "image", mediaType: "image/png", ref }),
+			).rejects.toThrow(/Discord CDN host/);
+		}
+		expect(fetches).toBe(0);
 	});
 
 	it("passes an abort signal so a hung CDN cannot block the turn", async () => {

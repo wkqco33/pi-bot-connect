@@ -125,7 +125,7 @@ PI_BOT_CONNECT_DEBUG=1 pi -e ./src/index.ts   # 어댑터 로그 활성화
 | `PI_BOT_CONNECT_STATE` | 상태 파일 경로를 **강제**한다. 락 디렉터리는 이 파일의 상위 디렉터리를 따른다 |
 | `PI_DISCORD_TOKEN` | Discord 봇 토큰. 설정의 `tokenEnv`로 이름 변경 가능. **값은 설정 파일에 쓰지 않는다** |
 | `PI_TELEGRAM_TOKEN` | Telegram 봇 토큰. 설정의 `tokenEnv`로 이름 변경 가능 |
-| `PI_ROBO_CLAW_TOKEN` | RoboClaw gRPC 피어 인증 토큰. 설정의 `tokenEnv`로 이름 변경 가능. 미설정이면 Insecure로 바인딩된다 |
+| `PI_ROBO_CLAW_TOKEN` | RoboClaw gRPC 피어 인증 토큰. 설정의 `tokenEnv`로 이름 변경 가능. 루프백이 아닌 호스트 바인딩에는 필수다(기본 호스트 `127.0.0.1`) |
 | `PI_ROBO_CLAW_ENABLED` | `1`/`true`이면 설정 없이 RoboClaw 전송을 자동 활성화한다 (env 기반 자동 감지) |
 
 `src/index.test.ts`는 항상 `PI_BOT_CONNECT_CONFIG`와 `PI_BOT_CONNECT_STATE`로 임시 파일을 가리킨다. 테스트에서 `loadBridgeConfig`를 직접 쓰지 말고 이 방식을 따르라. Discord 전송 테스트는 토큰 환경변수를 직접 지우고 복원한다 (`src/transports/index.test.ts` 참조).
@@ -292,6 +292,7 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 | `agent_start` | 턴 상태 초기화 | |
 | `tool_execution_start` | 툴 이름 관찰, 진행 상황 1회 발행 | **인자 전송 금지** |
 | `tool_execution_end` | 실행 툴 해제 | |
+| `message_start` | 사용자 메시지가 브리지가 전달한 프롬프트와 일치하면 그 턴 id를 원격으로 표시 | 다른 확장 입력·로컬 입력은 원격으로 표시하지 않는다 |
 | `message_end` | 어시스턴트 최종 텍스트 캡처 | `role === "assistant"` 확인 |
 | `agent_settled` | 최종 답변 브로드캐스트 | `agent_end`는 재시도/압축 전이라 부적합 |
 
@@ -377,7 +378,9 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 | 테스트에서 `setImmediate` 한 번으로 비동기 완료를 기대 | 단독 실행은 통과, 전체 스위트는 실패 (libuv 스레드풀 경합) | 실시간 데드라인 폴링. §4.4 참조 |
 | 텍스트 검색으로 코드 수정 | 무관한 위치 오수정 | 편집은 정확한 문자열 일치로, 검색은 `rg`로. (pi-lens를 제거해서 의미 기반 심볼 검색 도구는 없다) |
 | `exactOptionalPropertyTypes` 없이 선택 속성 | `{ threadId: undefined }`가 전송에 새어 들어감 | 스프레드로 조건부 구성: `...(x === undefined ? {} : { x })` |
-| **pi 문서 예제와 실제 타입 불일치** | 이미지를 `{type:"image",source:{type:"base64",mediaType,data}}`로 넣으면 컴파일 실패 | 실제 `ImageContent`는 **평평하다**: `{ type: "image", data, mimeType }`. `docs/extensions.md` 예제는 오래되었다. **컴파일러를 믿어라** |
+| **pi 문서 예제와 실제 타입 불일치** | 이미지를 `{type:"image",source:{type:"base64",mediaType,data}}`로 넣으면 컴파일 실패 | 실제 `ImageContent`는 **평평하다**: `{ type: "image", data, mimeType }`. **컴파일러(`ExtensionAPI` 타입)를 믿어라** |
+| **RoboClaw 기본 바인딩이 모든 인터페이스** | 평문 gRPC가 네트워크에 열리고 피어 토큰 없이 누구나 프롬프트를 주입할 수 있다 | 기본 `127.0.0.1`. 비루프백은 피어 토큰 필수, 허용목록 사내망에서만 `allowInsecure`를 명시한다 (`robo_claw/index.test.ts`) |
+| **원격 툴 정책을 `input.source === "extension"`으로 판정** | 다른 확장이 주입한 입력이나 로컬 턴 중 대기열에 들어간 브리지 followUp이 정책을 오염시킨다 | 브리지가 전달한 프롬프트 텍스트를 큐에 태깅하고 `message_start`의 사용자 메시지와 일치할 때만 그 턴 id를 원격으로 표시한다 (`index.test.ts`) |
 | 첨부를 호스트만 보고 허용 | 전송이 바이트를 못 주는데 프롬프트만 전달되어 이미지 없는 텍스트가 됨 | 두 조건을 AND: `host.acceptsAttachments && transport.fetchAttachment !== undefined` (`Bridge.attachmentPolicy`) |
 | 첨부 크기를 선언값만 믿음 | `content-length`는 힌트다. 실제로 더 큰 파일이 올 수 있다 | 다운로드 후 base64 길이로 다시 검사 (`bridge.ts`, `discord/index.ts`) |
 | 스트리밍 중 진행 상황을 매 툴마다 새 메시지로 | 채팅 도배, 레이트리밋 | `publishProgress`가 스로틀 + `editKey`로 같은 카드 갱신. 턴마다 `beginTurn()` |

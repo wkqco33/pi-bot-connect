@@ -187,6 +187,41 @@ describe("Bridge — pairing gate", () => {
 		expect(host.notifications.length).toBe(before);
 	});
 
+	it("does not show the same fresh code twice in the terminal", async () => {
+		const { host, transport } = await setup({}, {}, { pair: false });
+		await transport.inject({ text: "hello" });
+		expect(host.notifications).toHaveLength(1);
+
+		host.clock += 5 * 60 * 1000 + 1;
+		await transport.inject({ text: "hello again" });
+
+		// The deterministic rng produced the same code; it was already displayed.
+		expect(host.notifications).toHaveLength(1);
+	});
+
+	it("rate-limits pairing attempts before the pending challenge or notice changes", async () => {
+		const { host, transport, store } = await setup({}, {}, { pair: false });
+		await transport.inject({ text: "hello" });
+		const before = host.notifications.length;
+		for (let i = 0; i < 9; i++) await transport.inject({ text: "ping" });
+
+		await transport.inject({ text: "999999" });
+		expect(transport.lastSent?.text).toContain("Too many messages");
+		expect(host.notifications).toHaveLength(before);
+		expect(store.getPending("fake:conv-1")?.attempts).toBe(0);
+	});
+
+	it("dedupes the pairing rate-limit reply", async () => {
+		const { transport } = await setup({}, {}, { pair: false });
+		await transport.inject({ text: "hello" });
+		for (let i = 0; i < 9; i++) await transport.inject({ text: "ping" });
+
+		await transport.inject({ text: "999999" });
+		await transport.inject({ text: "888888" });
+
+		expect(transport.sent.filter((message) => message.text.includes("Too many messages"))).toHaveLength(1);
+	});
+
 	it("pairs on the correct code, then forwards prompts", async () => {
 		const { host, transport } = await setup({ pairingDigits: 6 }, {}, { pair: false });
 		await transport.inject({ text: "hello" });
@@ -285,6 +320,19 @@ describe("Bridge — commands with effects", () => {
 		await transport.inject({ text: "/pause" });
 		await transport.inject({ text: "/status" });
 		expect(transport.lastSent?.text).toContain("- delivery: paused");
+	});
+
+	it("pauses a topic without pausing its sibling topic", async () => {
+		const { host, transport, bridge } = await setup({}, { threads: true }, { pair: false });
+		await transport.inject({ text: "hello", threadId: "1" });
+		await transport.inject({ text: "000000", threadId: "1" });
+		await transport.inject({ text: "/pause", threadId: "1" });
+
+		await transport.inject({ text: "do work", threadId: "1" });
+		expect(transport.lastSent?.text).toBe(PAUSED_NOTICE);
+		await transport.inject({ text: "do work", threadId: "2" });
+		expect(host.prompts).toEqual([{ text: "do work" }]);
+		expect(bridge.snapshot().paused).toEqual(["fake:conv-1#1"]);
 	});
 
 	it("revokes the pairing on disconnect", async () => {

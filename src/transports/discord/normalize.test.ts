@@ -169,20 +169,65 @@ describe("normalizeDiscordMessage — attachments", () => {
 			message({
 				content: "",
 				attachments: [
-					{ id: "a1", filename: "shot.png", content_type: "image/png", size: 1234, url: "https://cdn/a1" },
-					{ id: "a2", filename: "log.txt", content_type: "text/plain", url: "https://cdn/a2" },
+					{
+						id: "a1",
+						filename: "shot.png",
+						content_type: "image/png",
+						size: 1234,
+						url: "https://cdn.discordapp.com/attachments/1/2/shot.png",
+					},
+					{
+						id: "a2",
+						filename: "log.txt",
+						content_type: "text/plain",
+						url: "https://media.discordapp.net/attachments/1/2/log.txt",
+					},
 				],
 			}),
 		);
 		expect(envelope.attachments).toEqual([
-			{ kind: "image", mediaType: "image/png", ref: "https://cdn/a1", name: "shot.png", sizeBytes: 1234 },
-			{ kind: "file", mediaType: "text/plain", ref: "https://cdn/a2", name: "log.txt" },
+			{
+				kind: "image",
+				mediaType: "image/png",
+				ref: "https://cdn.discordapp.com/attachments/1/2/shot.png",
+				name: "shot.png",
+				sizeBytes: 1234,
+			},
+			{
+				kind: "file",
+				mediaType: "text/plain",
+				ref: "https://media.discordapp.net/attachments/1/2/log.txt",
+				name: "log.txt",
+			},
 		]);
 	});
 
 	it("assumes a binary file when the content type is missing", () => {
-		const envelope = envelopeOf(message({ attachments: [{ id: "a1", url: "https://cdn/a1" }] }));
+		const envelope = envelopeOf(
+			message({ attachments: [{ id: "a1", url: "https://cdn.discordapp.com/attachments/1/2/a1" }] }),
+		);
 		expect(envelope.attachments?.[0]).toMatchObject({ kind: "file", mediaType: "application/octet-stream" });
+	});
+
+	it("drops an attachment served over plain http", () => {
+		const envelope = envelopeOf(
+			message({ content: "", attachments: [{ id: "a1", url: "http://cdn.discordapp.com/attachments/1/a1" }] }),
+		);
+		expect(envelope.attachments).toBeUndefined();
+	});
+
+	it("drops an attachment from an untrusted host", () => {
+		const envelope = envelopeOf(
+			message({ content: "", attachments: [{ id: "a1", url: "https://evil.example/a1" }] }),
+		);
+		expect(envelope.attachments).toBeUndefined();
+	});
+
+	it("drops an attachment with a malformed url instead of falling back to its id", () => {
+		const envelope = envelopeOf(
+			message({ content: "", attachments: [{ id: "a1", url: "not a url" }] }),
+		);
+		expect(envelope.attachments).toBeUndefined();
 	});
 
 	it("falls back to the attachment id when no url is present", () => {

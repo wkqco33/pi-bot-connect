@@ -35,7 +35,6 @@ import {
 	type LockHolder,
 } from "./core/start-failure.js";
 import {
-	conversationKey,
 	identityKey,
 	resolveConfig,
 	type AttachmentPolicy,
@@ -58,9 +57,15 @@ export interface ConversationTarget {
 	readonly threadId?: string;
 }
 
-/** Distinguishes destinations in forum-style conversations. */
+/**
+ * Canonical destination key. Pause state, outbound ordering and snapshots all
+ * use this key, so pausing a Telegram topic (`threadId` present) does not pause
+ * its sibling topics, while a plain conversation keeps the readable
+ * `transport:conversationId` form.
+ */
 export function targetKey(target: ConversationTarget): string {
-	return JSON.stringify([target.transport, target.conversationId, target.threadId ?? ""]);
+	const base = `${target.transport}:${target.conversationId}`;
+	return target.threadId === undefined || target.threadId.length === 0 ? base : `${base}#${target.threadId}`;
 }
 
 export interface SendRequest extends ConversationTarget {
@@ -190,6 +195,13 @@ export type StandbyTimer = (run: () => void, delayMs: number) => () => void;
 export const DEFAULT_STANDBY_RETRY_MS = 15_000;
 
 /**
+ * Pairing is unauthenticated input: a stranger in a shared channel can guess
+ * codes. Throttle it in its own bucket so a pairing flood neither amplifies
+ * terminal notices nor exhausts the prompt/command budgets.
+ */
+const PAIRING_RATE_LIMIT: RateLimitPolicy = { capacity: 10, refillPerMs: 10 / 60_000 };
+
+/**
  * `setTimeout` with an `unref`ed handle: a pending takeover attempt must never
  * be the reason a pi process stays alive.
  */
@@ -233,6 +245,8 @@ export class Bridge {
 	private readonly rateBuckets = new Map<string, RateLimitBucket>();
 	/** Last time a rate-limit notice was sent, keyed by identity:transport. */
 	private readonly rateNoticeAt = new Map<string, number>();
+	/** Last fresh pairing code shown locally per destination, to avoid repeats. */
+	private readonly pairNoticeCodes = new Map<string, string>();
 
 	constructor(options: BridgeOptions) {
 		this.host = options.host;
@@ -417,7 +431,7 @@ export class Bridge {
 
 	async onEnvelope(envelope: Envelope): Promise<void> {
 		const identity = identityKey(envelope.transport, envelope.userId);
-		const key = conversationKey(envelope);
+		const key = targetKey(this.targetFor(envelope));
 		const authenticated = this.isAuthenticated(identity);
 
 		const actions = route({
@@ -474,6 +488,14 @@ export class Bridge {
 		return decision.allowed;
 	}
 
+	private allowPairing(identity: string): boolean {
+		const key = `pairing:${identity}`;
+		const decision = takeToken(this.rateBuckets.get(key), this.host.now(), PAIRING_RATE_LIMIT);
+		this.rateBuckets.set(key, decision.bucket);
+		if (!decision.allowed) this.host.logger.warn("pairing attempt rate limited", { identity });
+		return decision.allowed;
+	}
+
 	/** Tells the user once per minute; repeated notices would amplify the flood. */
 	private async replyRateLimited(envelope: Envelope, identity: string): Promise<void> {
 		const key = `${envelope.transport}:${identity}`;
@@ -498,6 +520,7 @@ export class Bridge {
 		if (action.type === "pair") {
 			this.store.trust(identity, this.host.now());
 			this.store.setPending(key, undefined);
+			this.pairNoticeCodes.delete(key);
 			this.remember(envelope);
 			this.host.logger.info("paired remote identity", { transport: envelope.transport, identity });
 			this.host.notify(`Paired ${identity}`, "info");
@@ -506,9 +529,16 @@ export class Bridge {
 		}
 
 		if (action.type === "pair-required") {
+			// Throttle before touching the pending challenge or notifying the
+			// operator: a flood must not rotate the displayed code or spam the TUI.
+			if (!this.allowPairing(identity)) {
+				await this.replyRateLimited(envelope, identity);
+				return;
+			}
 			this.store.setPending(key, action.pending);
 			// The code belongs in the terminal, never in the chat that must prove itself.
-			if (isFreshChallenge(action.reason)) {
+			if (isFreshChallenge(action.reason) && this.pairNoticeCodes.get(key) !== action.pending.code) {
+				this.pairNoticeCodes.set(key, action.pending.code);
 				this.host.notify(pairingCodeNotice(action.pending, { ttlMs: this.config.pairingTtlMs }), "info");
 			}
 			await this.reply(
@@ -652,6 +682,7 @@ export class Bridge {
 			this.store.revoke(identity);
 			this.disconnectConversation(envelope);
 			this.store.setPending(key, undefined);
+			this.pairNoticeCodes.delete(key);
 			this.host.logger.info("revoked remote pairing", { transport: envelope.transport, identity });
 		}
 
@@ -663,7 +694,15 @@ export class Bridge {
 		for (const identity of trusted) this.store.revoke(identity);
 		for (const target of this.store.listConversations()) this.disconnectConversation(target);
 		for (const { key } of this.store.listPending()) this.store.setPending(key, undefined);
+		this.pairNoticeCodes.clear();
 		return trusted.length;
+	}
+
+	/** Pauses or resumes every known conversation target; returns how many. */
+	setAllPaused(paused: boolean): number {
+		const targets = this.store.listConversations();
+		for (const target of targets) this.store.setPaused(targetKey(target), paused);
+		return targets.length;
 	}
 
 	private disconnectConversation(target: ConversationTarget): void {
@@ -675,21 +714,22 @@ export class Bridge {
 	}
 
 	private remember(envelope: Envelope): void {
-		const target: ConversationTarget = {
+		this.store.rememberConversation(this.targetFor(envelope));
+	}
+
+	private targetFor(envelope: Envelope): ConversationTarget {
+		return {
 			transport: envelope.transport,
 			conversationId: envelope.conversationId,
 			...(envelope.threadId === undefined ? {} : { threadId: envelope.threadId }),
 		};
-		this.store.rememberConversation(target);
 	}
 
 	private async reply(envelope: Envelope, text: string): Promise<void> {
 		await this.send({
-			transport: envelope.transport,
-			conversationId: envelope.conversationId,
+			...this.targetFor(envelope),
 			kind: "reply",
 			text,
-			...(envelope.threadId === undefined ? {} : { threadId: envelope.threadId }),
 		});
 	}
 
@@ -885,13 +925,13 @@ export class Bridge {
 		if (this.stopped) return 0;
 		const jobs: Promise<boolean>[] = [];
 		for (const target of this.store.listConversations()) {
-			const key = `${target.transport}:${target.conversationId}`;
+			const key = targetKey(target);
 			const transport = this.transports.get(target.transport);
 			if (!transport) continue;
 			const available = () => !this.stopped && !this.store.isPaused(key)
 				&& !this.standby.has(target.transport) && !this.startErrors.has(target.transport);
 			if (!available()) continue;
-			const result = this.outbound.push(targetKey(target), async (signal) => {
+			const result = this.outbound.push(key, async (signal) => {
 				const isCurrent = () => !signal.aborted && available();
 				return isCurrent() && run(target, transport, isCurrent, signal);
 			}, turn);
@@ -911,7 +951,7 @@ export class Bridge {
 			trusted: this.store.listTrusted(),
 			paused: this.store
 				.listConversations()
-				.map((target) => `${target.transport}:${target.conversationId}`)
+				.map((target) => targetKey(target))
 				.filter((key) => this.store.isPaused(key)),
 			pending: this.store.listPending().map(({ key, pending }) => ({
 				key,

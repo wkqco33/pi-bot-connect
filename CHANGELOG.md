@@ -9,6 +9,35 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
+### Security
+
+- RoboClaw gRPC 서버는 기본으로 `127.0.0.1`에만 바인딩한다. 비루프백 호스트는 `robo_claw.allowInsecure` 설정과 무관하게 피어 토큰 없이는 시작을 거부한다. 평문 gRPC 노출 범위를 README에 문서화했다
+- Telegram Bot API 요청 실패 오류에서 봇 토큰을 리댁션한다(`bot<id>:<secret>`). API 오류 `description`과 설정된 토큰 원문도 모든 오류 경로에서 제거하고, 토큰이 포함된 원본 오류를 `cause`로 첨부하지 않는다. 다운로드 URL을 오류에 넣지 않는다
+- Discord 첨부는 HTTPS + `cdn.discordapp.com`·`media.discordapp.net`만 허용한다. 정규화와 `fetchAttachment` 양쪽에서 거부해 임의 호스트 SSRF를 막는다
+- 페어링 코드를 CSPRNG(`crypto.randomInt`)로 생성한다
+- 무인증 페어링 시도를 전용 레이트 버킷으로 제한하고, 같은 신선한 코드는 대화별로 한 번만 터미널에 표시한다
+- 원격 툴 정책을 `input.source === "extension"` 전역 플래그 대신 브리지가 전달한 프롬프트와 일치하는 사용자 메시지의 턴 id에만 적용한다. 다른 확장 입력·로컬 턴 중 대기열 브리지 followUp이 정책을 오염시키지 않는다
+- 브리지가 pi에 주입한 원격 프롬프트 추적 대기열이 가득 차면 오래된 항목을 밀어내지 않고 새 프롬프트를 주입 전에 거부한다. 추적에서 빠진 원격 프롬프트가 로컬 입력으로 오인되어 툴 정책을 우회하지 않는다
+
+### Fixed
+
+- RoboClaw 수신 메시지를 스트림별 promise 체인으로 직렬 처리해 같은 스트림의 메시지가 동시에 실행되지 않는다
+- Discord 게이트웨이 `reconnect()`가 소켓을 닫을 때 동기 `close` 이벤트가 재진입해 재접속 타이머가 중복 생성되던 문제를 수정했다
+- 일시정지·대기열·스냅샷 대상 키를 `transport:conversationId[#threadId]`로 통일해 Telegram 토픽별 일시정지가 동작한다
+- `PI_BOT_CONNECT_STATE`를 한 번 `resolve()`해 파일명만 지정해도 상태 파일과 락 디렉터리가 같은 디렉터리를 사용한다
+- Discord REST `User-Agent`를 `package.json`의 버전과 저장소 URL로 구성한다
+
+### Added
+
+- `outbound-queue.test.ts`: 턴 병합, 취소, 최대 대기 거부, 레인 수명주기, 레인 독립성 테스트
+- `robo_claw/server.test.ts`, `core/text.test.ts`, `core/notices.test.ts`: gRPC 스트림 래핑과 순수 헬퍼 직접 테스트
+
+### Changed
+
+- 문서의 하드코딩된 테스트 개수를 제거하고, TODO 데이터 소스 완료 상태(`core/todo.ts`)와 RoboClaw 설정 기본값을 갱신했다
+
 ### Planned
 
 - Slack 전송 (Socket Mode, mrkdwn, 4000자). conformance harness 1개 + 팩토리 등록이면 된다

@@ -40,7 +40,7 @@
 
 | 필요한 기능 | pi API | 확인 |
 | --- | --- | --- |
-| 수신 메시지를 에이전트 턴으로 주입 | `pi.sendUserMessage(text, { deliverAs })` | ✅ 문서 `extensions.md#pisendusermessagecontent-options` |
+| 수신 메시지를 에이전트 턴으로 주입 | `pi.sendUserMessage(text, { deliverAs })` | ✅ `ExtensionAPI` 타입 정의 |
 | 실행 중 턴에 끼어들기 / 대기열 | `deliverAs: "steer" \| "followUp"` | ✅ 동일 |
 | 원격 명령 처리 | 코어에서 파싱, `ctx.abort()` / `pi.appendEntry()` | ✅ |
 | 진행 상황 추적 | `tool_execution_start/update/end`, `turn_end`, `agent_settled` | ✅ |
@@ -230,10 +230,10 @@
 
 | 단계 | 내용 | 완료 기준 |
 | --- | --- | --- |
-| **v0 (완료)** | 전송 무관 코어, 페어링, 라우팅, 리댁션, 청킹, 마크다운, 다이제스트, 브리지, pi 어댑터 셸 | 186 테스트 통과, typecheck 통과, 전송 없이 전 구간 검증 |
-| **v1 (완료)** | **Discord 어댑터**(게이트웨이 직접 구현) + 단일 인스턴스 락 + 상태 영속화 + `/connect doctor` | 312 테스트 통과, 봇 토큰·네트워크 없이 전 구간 검증, 4회 연속 안정 |
-| **v2 (완료)** | 이미지 첨부 전달(양쪽 capability + 다운로드 후 크기 재검사), 진행 카드 edit-in-place, 다이제스트 데이터 소스(git 브랜치/변경량/테스트 결과) | 386 테스트 통과, 3회 연속 안정 |
-| **v3 (완료)** | 프롬프트 인젝션 방어(도구 정책 + 로컬 승인), Telegram 전송, 어댑터 conformance 키트, TODO 데이터 소스, 리플레이 하네스, rate limit, 감사 로그 | 651 테스트 통과, Fake·Discord·Telegram이 같은 conformance 테스트 통과 |
+| **v0 (완료)** | 전송 무관 코어, 페어링, 라우팅, 리댁션, 청킹, 마크다운, 다이제스트, 브리지, pi 어댑터 셸 | typecheck 통과, 전송 없이 전 구간 검증 |
+| **v1 (완료)** | **Discord 어댑터**(게이트웨이 직접 구현) + 단일 인스턴스 락 + 상태 영속화 + `/connect doctor` | 봇 토큰·네트워크 없이 전 구간 검증, 4회 연속 안정 |
+| **v2 (완료)** | 이미지 첨부 전달(양쪽 capability + 다운로드 후 크기 재검사), 진행 카드 edit-in-place, 다이제스트 데이터 소스(git 브랜치/변경량/테스트 결과) | 3회 연속 안정 |
+| **v3 (완료)** | 프롬프트 인젝션 방어(도구 정책 + 로컬 승인), Telegram 전송, 어댑터 conformance 키트, TODO 데이터 소스, 리플레이 하네스, rate limit, 감사 로그 | Fake·Discord·Telegram이 같은 conformance 테스트 통과 |
 | **v4** | Slack 전송, 단일 봇 + 다중 세션 브로커, 맥락 병합 | 세 전송이 같은 conformance 테스트 통과 |
 
 ### 사용자 결정으로 바뀐 순서

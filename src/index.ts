@@ -11,9 +11,10 @@
  * that policy belongs in the core with a test.
  */
 
+import { randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Bridge, MemoryBridgeStore, type BridgeHost, type BridgeStore } from "./bridge.js";
@@ -41,9 +42,11 @@ import {
 import { resolveConfig, type BridgeConfig, type PromptImage } from "./core/types.js";
 import { parseGitBranch, parseGitNumstat, summarizeTestRun } from "./core/work.js";
 import { FileBridgeStore } from "./file-store.js";
-import { createTransports, listTransportFactories } from "./transports/index.js";
+import { createTransports, listTransportFactories, type CreatedTransports, type CreateTransportsOptions } from "./transports/index.js";
 
 const COMMAND_KEY = "bot-connect";
+/** Pending remote prompts must be bounded without dropping tracked prompts. */
+const MAX_PENDING_BRIDGE_PROMPTS = 16;
 const DEBUG = process.env.PI_BOT_CONNECT_DEBUG === "1" || process.env.PI_BOT_CONNECT_DEBUG === "true";
 
 const logger = createRuntimeLogger(COMMAND_KEY, { write: (line) => process.stderr.write(line) }, DEBUG);
@@ -139,25 +142,19 @@ async function loadPackageMeta(): Promise<PackageMeta | null> {
 }
 
 /**
- * Directory for durable bridge state and lock files.
- * `PI_BOT_CONNECT_STATE` overrides the state file location (used by tests).
+ * Durable state file path. `PI_BOT_CONNECT_STATE` overrides it (used by tests);
+ * the value is resolved once so the state file and its lock directory always
+ * live in the same resolved directory, even for a bare filename.
  */
-function stateDir(): string {
-	const override = process.env.PI_BOT_CONNECT_STATE;
-	if (override !== undefined && override.length > 0 && dirname(override) !== ".") return dirname(override);
-	return join(homedir(), CONFIG_DIR_NAME, "agent");
-}
-
-/** Durable bridge state (trust, pending codes, broadcast targets). */
 function statePath(): string {
 	const override = process.env.PI_BOT_CONNECT_STATE;
-	if (override !== undefined && override.length > 0) return override;
-	return join(stateDir(), `${COMMAND_KEY}-state.json`);
+	if (override !== undefined && override.length > 0) return resolve(override);
+	return join(homedir(), CONFIG_DIR_NAME, "agent", `${COMMAND_KEY}-state.json`);
 }
 
-/** Lock files live next to the state file; one per bot credential. */
+/** Lock files live next to the resolved state file; one per bot credential. */
 function lockDir(): string {
-	return join(stateDir(), "locks");
+	return join(dirname(statePath()), "locks");
 }
 
 /**
@@ -184,9 +181,8 @@ function sessionKey(ctx: ExtensionContext): string {
  * Builds the content pi expects. A text-only prompt stays a plain string so that
  * skill and template expansion keep working for remote commands.
  *
- * NOTE: pi's `ImageContent` is flat (`{ type, data, mimeType }`). The nested
- * `source: { type: "base64", mediaType, data }` shape in `docs/extensions.md`
- * is stale; the compiler is authoritative here.
+ * pi's `ImageContent` is flat (`{ type, data, mimeType }`); the compiler's
+ * `ExtensionAPI` types are authoritative for this shape.
  */
 function buildPromptContent(
 	text: string,
@@ -214,7 +210,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // Extension
 // ---------------------------------------------------------------------------
 
-export default async function botConnect(pi: ExtensionAPI): Promise<void> {
+export interface BotConnectDeps {
+	/** Injected in wiring tests so the bridge can be driven without a network. */
+	readonly createTransports?: (options: CreateTransportsOptions) => CreatedTransports;
+}
+
+export default async function botConnect(pi: ExtensionAPI, deps: BotConnectDeps = {}): Promise<void> {
+	const createTransportSet = deps.createTransports ?? createTransports;
 	const loadTime = await loadBridgeConfig(process.cwd());
 	const localCommand = loadTime.config.localCommand;
 	const extensionMeta = await loadPackageMeta();
@@ -225,8 +227,15 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 	let startupNotes: string[] = [];
 	let sessionCtx: ExtensionContext | null = null;
 	let runningTool: string | undefined;
-	/** True for the duration of a turn that a messenger started (G1). */
-	let remoteTurn = false;
+	/**
+	 * Prompts handed to pi by this bridge that have not shown up as a user
+	 * message yet. Tool policy is scoped to these prompts, never to any other
+	 * extension's injected input.
+	 */
+	const pendingBridgePrompts: string[] = [];
+	/** Monotonic turn id; `remoteTurnId` is the turn a bridge prompt started. */
+	let turnId = 0;
+	let remoteTurnId: number | null = null;
 	let lastAssistantText = "";
 	let lastUserPrompt = "";
 	/** Latest assistant checklist, kept across turns for the digest's TODO section. */
@@ -237,7 +246,21 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 
 	const host: BridgeHost = {
 		sendPrompt(text, options) {
+			if (pendingBridgePrompts.length >= MAX_PENDING_BRIDGE_PROMPTS) {
+				logger.error("remote prompt rejected: pending bridge prompt queue is full", {
+					pending: pendingBridgePrompts.length,
+				});
+				sessionCtx?.ui.notify(`[${COMMAND_KEY}] failed to inject prompt: too many pending remote prompts`, "error");
+				return;
+			}
 			const content = buildPromptContent(text, options?.images);
+			// Tag the prompt before pi can emit its user message so the tool policy
+			// can tell a bridge turn from another extension's prompt.
+			pendingBridgePrompts.push(text);
+			const dropPending = () => {
+				const index = pendingBridgePrompts.indexOf(text);
+				if (index !== -1) pendingBridgePrompts.splice(index, 1);
+			};
 			try {
 				if (options?.deliverAs) {
 					pi.sendUserMessage(content, { deliverAs: options.deliverAs });
@@ -250,6 +273,7 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 				}
 				pi.sendUserMessage(content);
 			} catch (error) {
+				dropPending();
 				logger.error("failed to inject remote prompt", { error: String(error) });
 				sessionCtx?.ui.notify(`[${COMMAND_KEY}] failed to inject prompt: ${boundFailureMessage(String(error))}`, "error");
 			}
@@ -278,7 +302,8 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 			return pi.getSessionName();
 		},
 		now: () => Date.now(),
-		random: () => Math.random(),
+		// CSPRNG digits: pairing codes guard remote control in shared channels.
+		random: () => randomInt(0, 10) / 10,
 		logger,
 	};
 
@@ -464,11 +489,8 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 
 		if (sub === "pause" || sub === "resume") {
 			const paused = sub === "pause";
-			const targets = active.store.listConversations();
-			for (const target of targets) {
-				active.store.setPaused(`${target.transport}:${target.conversationId}`, paused);
-			}
-			ctx.ui.notify(`${paused ? "Paused" : "Resumed"} ${targets.length} conversation(s).`, "info");
+			const count = active.setAllPaused(paused);
+			ctx.ui.notify(`${paused ? "Paused" : "Resumed"} ${count} conversation(s).`, "info");
 			return;
 		}
 
@@ -501,14 +523,16 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 	pi.on("session_start", async (_event, ctx) => {
 		sessionCtx = ctx;
 		const loaded = await loadBridgeConfig(ctx.cwd);
-		const created = createTransports({
+		const created = createTransportSet({
 			transportConfig: loaded.transports,
 			lockDir: lockDir(),
 			logger,
 		});
 
 		currentSessionKey = sessionKey(ctx);
-		remoteTurn = false;
+		remoteTurnId = null;
+		turnId = 0;
+		pendingBridgePrompts.length = 0;
 		lastTodos = [];
 		const notes = [...loaded.notes, ...created.errors];
 		let bridgeStore: BridgeStore;
@@ -549,7 +573,9 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 		}
 		sessionCtx = null;
 		runningTool = undefined;
-		remoteTurn = false;
+		remoteTurnId = null;
+		turnId = 0;
+		pendingBridgePrompts.length = 0;
 		lastAssistantText = "";
 		lastUserPrompt = "";
 		lastTodos = [];
@@ -563,10 +589,21 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 		lastUserPrompt = event.prompt;
 	});
 
-	// A turn injected by the bridge (or any extension) is untrusted input. The
-	// policy only ever applies to those turns; locally typed work is untouched.
-	pi.on("input", async (event) => {
-		remoteTurn = event.source === "extension";
+	// A turn injected by the bridge is untrusted input. The policy only ever
+	// applies to a user message that matches a prompt this bridge handed to pi;
+	// another extension's input and local typing stay unrestricted.
+	pi.on("message_start", async (event, ctx) => {
+		sessionCtx = ctx;
+		if (event.message.role !== "user") return;
+		turnId += 1;
+		const text = extractAssistantText(event.message.content);
+		const index = pendingBridgePrompts.indexOf(text);
+		if (index === -1) {
+			remoteTurnId = null;
+			return;
+		}
+		pendingBridgePrompts.splice(index, 1);
+		remoteTurnId = turnId;
 	});
 
 	pi.on("agent_start", async (_event, ctx) => {
@@ -618,7 +655,7 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 	// and optionally asks the local operator to approve it. The decisions are pure
 	// (`core/tool-policy.ts`); this handler only adapts them to pi.
 	pi.on("tool_call", async (event, ctx) => {
-		if (!remoteTurn) return undefined;
+		if (remoteTurnId !== turnId) return undefined;
 		const policy: RemoteToolPolicy = bridge?.config.remoteToolPolicy ?? "unrestricted";
 		if (decideRemoteToolAccess(policy, event.toolName) === "block") {
 			logger.warn("blocked a tool on a remote turn", { tool: event.toolName, policy });
@@ -641,7 +678,8 @@ export default async function botConnect(pi: ExtensionAPI): Promise<void> {
 	pi.on("agent_settled", async (_event, ctx) => {
 		sessionCtx = ctx;
 		runningTool = undefined;
-		remoteTurn = false;
+		remoteTurnId = null;
+		pendingBridgePrompts.length = 0;
 		ctx.ui.setStatus(COMMAND_KEY, statusLabel());
 		const text = lastAssistantText;
 		lastAssistantText = "";

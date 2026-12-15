@@ -142,6 +142,10 @@ Discord는 스레드에서 `channel_id`가 스레드 자체의 id이므로 `conv
 | I47 | 상태 파일 쓰기는 원자적이다. temp 파일 이름은 pid + 인스턴스 id로 유일하고, 같은 프로세스의 쓰기는 경로별 큐로 직렬화한다(동시 쓰기가 JSON을 깨뜨리지 않는다). | `file-store.test.ts` |
 | I48 | 기본 실행은 확장의 콘솔 로그를 내지 않는다. 정상 대기·인수는 푸터로만 표시하고, standby 전송에는 저장된 대화로 자동 발행하지 않는다. 런타임 연결·송신 장애는 연속 실패당 한 번만 알리고, 복구 시 알림 제한을 해제한다. 상세 로그는 `PI_BOT_CONNECT_DEBUG=1`에서만 켠다. | `operator-notices.test.ts`, `bridge.test.ts`, `gateway.test.ts`, `telegram/index.test.ts` |
 | I49 | 비동기 상태 파일 쓰기가 실패하면 침묵하지 않는다. 실패 전이당 짧은 알림을 보내고 `/connect doctor`를 unhealthy로 표시하며, 이후 성공하면 실패 상태를 해제한다. 오류 원문은 알림에 넣지 않는다. | `file-store.test.ts`, `index.test.ts`, `status.test.ts` |
+| I50 | RoboClaw는 기본 `127.0.0.1`에만 바인딩한다. 비루프백 바인딩은 `allowInsecure` 설정과 무관하게 피어 토큰이 없으면 거부한다. | `robo_claw/index.test.ts` |
+| I51 | RoboClaw의 한 스트림에서 온 메시지는 도착 순서대로 직렬 처리된다. 페어링 시도는 전용 레이트 버킷으로 제한되고, 같은 신선한 코드는 한 대화에서 한 번만 터미널에 표시된다. | `robo_claw/index.test.ts`, `bridge.test.ts` |
+| I52 | 일시정지·대기열·스냅샷 대상 키는 `transport:conversationId[#threadId]` 하나로 통일된다(Telegram 토픽별 일시정지). | `bridge.test.ts` |
+| I53 | 원격 툴 정책은 브리지가 pi에 전달한 프롬프트와 정확히 일치하는 사용자 메시지 턴에만 적용되고, 다른 확장이 주입한 입력과 로컬 입력에는 적용되지 않는다. | `index.test.ts` |
 
 ---
 
@@ -149,13 +153,13 @@ Discord는 스레드에서 `channel_id`가 스레드 자체의 id이므로 `conv
 
 ### 4.1 계층별 테스트
 
-| 계층 | 방식 | 현재 |
-| --- | --- | --- |
-| `core/*` | 순수 함수 단위 테스트. 결정적 rng/clock 주입 | 330+ 테스트 |
-| `bridge.ts` | `FakeTransport` + `FakeHost`로 전 구간 시나리오 | 90 테스트 |
-| `config.ts` | 신뢰할 수 없는 JSON 검증 테이블 테스트 | 38 테스트 |
-| `index.ts` | 타입체크 + 배선 테스트(가짜 `ExtensionAPI`로 팩토리 구동). **커버리지 제외** | 56 테스트 |
-| `transports/*` | 계약 conformance + 플랫폼별 payload fixture | 150+ 테스트 |
+| 계층 | 방식 |
+| --- | --- |
+| `core/*` | 순수 함수 단위 테스트. 결정적 rng/clock 주입 |
+| `bridge.ts` | `FakeTransport` + `FakeHost`로 전 구간 시나리오 |
+| `config.ts` | 신뢰할 수 없는 JSON 검증 테이블 테스트 |
+| `index.ts` | 타입체크 + 배선 테스트(가짜 `ExtensionAPI`로 팩토리 구동). **커버리지 제외** |
+| `transports/*` | 계약 conformance + 플랫폼별 payload fixture |
 
 ### 4.2 결정성 확보 방법
 
@@ -172,7 +176,7 @@ const decision = decidePairing({ ..., now: 10, random: digitSequence("987654") }
 ### 4.3 커버리지 제외 대상과 이유
 
 - `src/index.ts` — pi API 호출만 하는 껍데기. 로직이 들어가면 그 로직을 코어로 옮겨야 한다.
-- `src/transports/index.ts` — 현재 빈 레지스트리.
+- `src/transports/index.ts` — transport 팩토리 레지스트리(설정·env → `Transport` 생성). 로직은 각 팩토리와 어댑터에 둔다.
 
 `vitest.config.ts`의 `coverage.exclude`에 명시되어 있다. **제외 목록에 파일을 추가하려면 그 파일에서 로직을 코어로 옮기는 것이 먼저다.**
 
@@ -332,7 +336,9 @@ const decision = decidePairing({ ..., now: 10, random: digitSequence("987654") }
 | 코드 유출 | 코드는 메신저로 전송되지 않는다. TTL + 시도 횟수 제한 |
 | 대화 내용 | 송신 전 리댁션. 툴 인자/출력은 전송하지 않음 |
 | 채널 오작동 | `requireAddressing` 기본 true. 미인증 메시지는 무응답 |
-| 프롬프트 인젝션 | 메신저 텍스트는 신뢰할 수 없는 입력이다. `remoteToolPolicy`가 원격 턴의 도구 집합을 제한하고, `remoteToolApproval: "each"`면 로컬 터미널에서 매 호출을 확인받는다 |
+| 무인증 페어링 시도 | 전용 레이트 버킷으로 제한. 코드는 TTL·시도 횟수 제한, 같은 코드 재알림 금지 |
+| RoboClaw 바인딩 | 기본 `127.0.0.1`. 비루프백은 `allowInsecure`와 무관하게 피어 토큰 필수. gRPC는 평문이므로 허용목록 사내망에만 노출 |
+| 프롬프트 인젝션 | 메신저 텍스트는 신뢰할 수 없는 입력이다. `remoteToolPolicy`가 **브리지가 주입한 프롬프트 턴에만** 적용되고, `remoteToolApproval: "each"`면 로컬 터미널에서 매 호출을 확인받는다 |
 
 **신뢰 경계**: 메신저는 신뢰 경계 밖이다. E2E 암호화 없음. 이 사실을 README와 `docs/`에 유지한다.
 
@@ -350,7 +356,7 @@ const decision = decidePairing({ ..., now: 10, random: digitSequence("987654") }
 | G6 | ~~단일 인스턴스 락~~ | ✅ 완료 — `src/lock.ts`. 배타적 하드 링크 획득, 생존/만료 회수, 토큰 검증 해제 |
 | G7 | 세션 복원 | ✅ 완료 — `FileBridgeStore`가 세션 id로 스코프해 `pi --continue`에서 신뢰가 유지된다 |
 | G8 | ~~첨부(이미지) 전달~~ | ✅ 완료 — `Transport.fetchAttachment` + `bridge.attachmentPolicy`가 두 capability를 AND |
-| G9 | ~~다이제스트 데이터 소스~~ | ✅ 완료 — 브랜치/변경 파일/테스트 결과. TODO는 형태 미확정으로 보류 |
+| G9 | ~~다이제스트 데이터 소스~~ | ✅ 완료 — 브랜치/변경 파일/테스트 결과 + 어시스턴트 체크리스트 TODO(`core/todo.ts`) |
 | G10 | Slack 타이핑/리액션 | 플랫폼 제약. 어댑터별 fallback 필요 |
 | G11 | ~~한도를 넘는 펜스 복구~~ | ✅ 완료 — `repairFence`가 조각마다 펜스를 다시 열고 닫는다. I5의 예외로 문서화 |
 | G12 | ~~Discord 길이 계산이 UTF-16이 아니다~~ | ✅ 완료 — `lengthUnit: "utf16"`. 이모지가 2000단위 중 2를 쓴다 |
@@ -359,8 +365,9 @@ const decision = decidePairing({ ..., now: 10, random: digitSequence("987654") }
 
 ## 10. 성능/운영 노트
 
-- 브로드캐스트는 채팅·토픽별 순서로 발행하며 대화마다 독립적으로 처리한다. 실행 중 작업 하나와 대기 작업 최대 8개를 유지한다.
+- 브로드캐스트는 채팅·토픽별 순서로 발행하며 대화마다 독립적으로 처리한다. 실행 중 작업 하나와 대기 작업 최대 8개를 유지한다. 일시정지 상태도 같은 `transport:conversationId[#threadId]` 키를 쓴다.
 - 같은 턴의 연속된 대기 진행 업데이트는 최신 건으로 합친다. 편집을 지원하는 전송은 채팅·토픽별 진행 카드를 갱신한다.
+- RoboClaw는 한 스트림의 수신 메시지를 도착 순서대로 직렬 처리하고, 스트림이 끝나거나 오류가 나면 활성 목록에서 제거한 뒤 다음 클라이언트를 위해 아웃바운드를 버퍼링한다.
 - 연결 해제는 해당 대화의 대기 발행, 후속 청크, 진행 중인 Discord·Telegram 요청과 재시도를 취소한다. 플랫폼이 이미 받은 요청은 처리될 수 있다.
 - **툴 이름만 전송**한다. 인자/출력은 절대 보내지 않는다.
 - **`sendUserMessage`는 스트리밍 중 `deliverAs` 없이 호출하면 throw**한다. 어댑터에 레이스 가드를 두었다.

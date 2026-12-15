@@ -7,6 +7,7 @@
  */
 
 import { setTimeout as delay } from "node:timers/promises";
+import { redactTelegramBotToken } from "../../core/redact.js";
 import type { TelegramBotIdentity, TelegramUpdate } from "./normalize.js";
 
 export const TELEGRAM_API_BASE = "https://api.telegram.org";
@@ -121,6 +122,18 @@ export class TelegramRest implements TelegramApi {
 		return Math.min(RETRY_BASE_MS * 2 ** attempt, RETRY_MAX_MS);
 	}
 
+	/** Strip the configured token and any bot-token shaped substring from errors. */
+	private redact(text: string): string {
+		let redacted = redactTelegramBotToken(text);
+		if (this.token.length >= 4) {
+			redacted = redacted.replaceAll(this.token, "[redacted:telegram-token]");
+		} else if (this.token.length > 0) {
+			// Very short test tokens would mangle ordinary words; only strip the URL form.
+			redacted = redacted.replaceAll(`bot${this.token}`, "bot[redacted:telegram-token]");
+		}
+		return redacted;
+	}
+
 	private async request(
 		method: string,
 		params: Record<string, unknown>,
@@ -144,7 +157,9 @@ export class TelegramRest implements TelegramApi {
 				});
 			} catch (error) {
 				options.signal?.throwIfAborted();
-				lastError = new Error(`Telegram ${method} could not be sent: ${String(error)}`, { cause: error });
+				// Every Bot API URL embeds the token; a fetch error must not echo it.
+				// Never attach the original error as cause: it still contains the URL.
+				lastError = new Error(`Telegram ${method} could not be sent: ${this.redact(String(error))}`);
 				if (attempt < this.maxRetries) {
 					await this.delayImpl(this.retryDelayMs(attempt), options.signal);
 					continue;
@@ -174,7 +189,7 @@ export class TelegramRest implements TelegramApi {
 			options.signal?.throwIfAborted();
 			if (!response.ok || !isRecord(body) || body.ok !== true) {
 				const description = isRecord(body) && typeof body.description === "string" ? body.description : `status ${response.status}`;
-				throw new Error(`Telegram ${method} failed: ${description}`);
+				throw new Error(`Telegram ${method} failed: ${this.redact(description)}`);
 			}
 			return body.result;
 		}

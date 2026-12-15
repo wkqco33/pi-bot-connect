@@ -20,6 +20,55 @@ export interface GrpcStreamCall {
 	destroy(error?: Error): void;
 }
 
+/** Structural view of the raw `@grpc/grpc-js` duplex stream, kept local. */
+export interface GrpcRawCall {
+	readonly metadata: { getMap(): Record<string, unknown> };
+	on(event: "data", listener: (msg: RoboClawChatMessage) => void): unknown;
+	on(event: "end", listener: () => void): unknown;
+	on(event: "error", listener: (err: Error) => void): unknown;
+	write(msg: RoboClawChatMessage): boolean;
+	end(): void;
+	destroy(error?: Error): void;
+}
+
+/** Converts gRPC metadata values into the string map the transport reads. */
+export function metadataToRecord(rawMap: Readonly<Record<string, unknown>>): Record<string, string | string[]> {
+	const record: Record<string, string | string[]> = {};
+	for (const [key, value] of Object.entries(rawMap)) {
+		if (typeof value === "string") {
+			record[key] = value;
+		} else if (Buffer.isBuffer(value)) {
+			record[key] = value.toString("utf8");
+		} else if (Array.isArray(value)) {
+			const items = value.map((item) =>
+				Buffer.isBuffer(item) ? item.toString("utf8") : typeof item === "string" ? item : undefined,
+			);
+			record[key] = items.filter((item): item is string => item !== undefined);
+		}
+	}
+	return record;
+}
+
+/** Adapts a raw gRPC duplex stream to the narrow `GrpcStreamCall` interface. */
+export function wrapGrpcStreamCall(call: GrpcRawCall): GrpcStreamCall {
+	const wrappedCall: GrpcStreamCall = {
+		metadata: metadataToRecord(call.metadata.getMap()),
+		on: (
+			event: "data" | "end" | "error",
+			listener: ((msg: RoboClawChatMessage) => void) | (() => void) | ((err: Error) => void),
+		) => {
+			if (event === "data") call.on("data", listener as (msg: RoboClawChatMessage) => void);
+			else if (event === "end") call.on("end", listener as () => void);
+			else call.on("error", listener as (err: Error) => void);
+			return wrappedCall;
+		},
+		write: (msg) => call.write(msg),
+		end: () => call.end(),
+		destroy: (error) => call.destroy(error),
+	};
+	return wrappedCall;
+}
+
 export interface RoboMessengerHandlers {
 	chatStream(call: GrpcStreamCall): void;
 }
@@ -54,33 +103,7 @@ export class DefaultGrpcServerAdapter implements GrpcServerAdapter {
 
 		server.addService(proto.robo_claw.RoboMessenger.service, {
 			chatStream: (call: grpc.ServerDuplexStream<RoboClawChatMessage, RoboClawChatMessage>) => {
-				const metadataMap: Record<string, string | string[]> = {};
-				const rawMap = call.metadata.getMap();
-				for (const [k, v] of Object.entries(rawMap)) {
-					if (typeof v === "string") {
-						metadataMap[k] = v;
-					} else if (Buffer.isBuffer(v)) {
-						metadataMap[k] = v.toString("utf8");
-					}
-				}
-
-				const wrappedCall: GrpcStreamCall = {
-					metadata: metadataMap,
-					on: (event: "data" | "end" | "error", listener: any) => {
-						call.on(event, listener);
-						return wrappedCall;
-					},
-					write: (msg: RoboClawChatMessage) => {
-						return call.write(msg);
-					},
-					end: () => {
-						call.end();
-					},
-					destroy: (error?: Error) => {
-						call.destroy(error);
-					},
-				};
-				handlers.chatStream(wrappedCall);
+				handlers.chatStream(wrapGrpcStreamCall(call as unknown as GrpcRawCall));
 			},
 		});
 

@@ -242,4 +242,48 @@ describe("TelegramRest — resilience", () => {
 		const rest = new TelegramRest({ token: "t", fetchImpl: () => Promise.resolve(ok({})) });
 		await expect(rest.getFile("f1")).rejects.toThrow(/file path/);
 	});
+
+	it("redacts the bot token when a request cannot be sent", async () => {
+		const token = "123456:telegram-test-token";
+		const rest = new TelegramRest({
+			token,
+			maxRetries: 0,
+			fetchImpl: () => Promise.reject(new Error(`connect failed for https://api.telegram.org/bot${token}/getMe`)),
+		});
+
+		const failure = await rest.getMe().catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).not.toContain(token);
+		expect((failure as Error).message).toContain("bot[redacted:telegram-token]");
+	});
+
+	it("does not retain the unredacted fetch error as cause", async () => {
+		const token = "123456:telegram-test-token";
+		const original = new Error(`connect failed for https://api.telegram.org/bot${token}/getMe`);
+		const rest = new TelegramRest({
+			token,
+			maxRetries: 0,
+			fetchImpl: () => Promise.reject(original),
+		});
+
+		const failure = await rest.getMe().catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).not.toContain(token);
+		expect((failure as Error).cause).toBeUndefined();
+	});
+
+	it("redacts the configured token from an API error description", async () => {
+		const token = "12345:custom-secret-token";
+		const rest = new TelegramRest({
+			token,
+			fetchImpl: () =>
+				Promise.resolve(json({ ok: false, description: `Unauthorized for token ${token}` }, 401)),
+		});
+
+		const failure = await rest.getMe().catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).not.toContain(token);
+		expect((failure as Error).message).toContain("Unauthorized");
+		expect((failure as Error).message).toContain("[redacted:telegram-token]");
+	});
 });

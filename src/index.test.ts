@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import botConnect from "./index.js";
 import { acquireLock } from "./lock.js";
+import type { Transport } from "./core/types.js";
+import { FakeTransport } from "./transports/fake.js";
 
 interface FakeUi {
 	notify(text: string, level?: string): void;
@@ -184,7 +186,7 @@ async function exists(target: string): Promise<boolean> {
 
 async function start(
 	config?: unknown,
-	options: { sessionId?: string } = {},
+	options: { sessionId?: string; transports?: readonly Transport[] } = {},
 ): Promise<{ pi: FakePi; ctx: FakeCtx }> {
 	if (config !== undefined) {
 		const content = typeof config === "string" ? config : JSON.stringify(config);
@@ -196,7 +198,11 @@ async function start(
 	process.env.PI_BOT_CONNECT_STATE = stateFile;
 
 	const pi = new FakePi();
-	await botConnect(pi as unknown as PiLike);
+	const transports = options.transports;
+	const deps = transports === undefined
+		? undefined
+		: { createTransports: () => ({ transports: [...transports], skipped: [], errors: [] }) };
+	await botConnect(pi as unknown as PiLike, deps);
 	const ctx = new FakeCtx(dir, options.sessionId);
 	cleanups.push(async () => {
 		await pi.emit("session_shutdown", { reason: "quit" }, ctx);
@@ -230,10 +236,10 @@ describe("adapter — registration", () => {
 			"agent_start",
 			"tool_execution_start",
 			"tool_execution_end",
+			"message_start",
 			"message_end",
 			"agent_settled",
 			"tool_call",
-			"input",
 		]) {
 			expect(pi.handlers.has(event), `missing handler for ${event}`).toBe(true);
 		}
@@ -394,6 +400,43 @@ describe("adapter — doctor", () => {
 		expect(ctx.lastNotification).toContain("- session key: session-xyz");
 		expect(ctx.lastNotification).toContain(stateFile);
 		expect(ctx.lastNotification).toContain("(persistent)");
+	});
+
+	it("resolves a relative state override so the state file and locks share one directory", async () => {
+		const originalCwd = process.cwd();
+		const originalConfig = process.env.PI_BOT_CONNECT_CONFIG;
+		process.chdir(dir);
+		try {
+			await writeFile(
+				configPath,
+				JSON.stringify({ transports: { robo_claw: { enabled: true, port: 50052, host: "127.0.0.1" } } }),
+				"utf8",
+			);
+			process.env.PI_BOT_CONNECT_CONFIG = join(dir, "config.json");
+			process.env.PI_BOT_CONNECT_STATE = "relative-state.json";
+			await mkdir(join(dir, "locks"), { recursive: true });
+			const held = await acquireLock({ path: join(dir, "locks", "robo_claw-50052.lock"), pid: process.pid });
+			expect(held.ok).toBe(true);
+
+			const pi = new FakePi();
+			await botConnect(pi as unknown as PiLike);
+			const ctx = new FakeCtx(dir);
+			cleanups.push(async () => {
+				await pi.emit("session_shutdown", { reason: "quit" }, ctx);
+			});
+			await pi.emit("session_start", { reason: "startup" }, ctx);
+			await pi.run("doctor", ctx);
+
+			// The lock was found next to the resolved state file, not in ~/.pi.
+			expect(ctx.lastNotification).toContain("robo_claw: standby");
+			expect(ctx.lastNotification).toContain(join(dir, "relative-state.json"));
+			await vi.waitFor(async () => expect(await exists(join(dir, "relative-state.json"))).toBe(true));
+			if (held.ok) await held.lock.release();
+		} finally {
+			process.chdir(originalCwd);
+			if (originalConfig === undefined) delete process.env.PI_BOT_CONNECT_CONFIG;
+			else process.env.PI_BOT_CONNECT_CONFIG = originalConfig;
+		}
 	});
 
 	it("is informational when nothing is broken", async () => {
@@ -609,9 +652,26 @@ describe("adapter — digest sources", () => {
 });
 
 describe("adapter — remote tool policy (G1)", () => {
+	async function startWithFake(
+		bridgeConfig: Record<string, unknown>,
+	): Promise<{ pi: FakePi; ctx: FakeCtx; transport: FakeTransport }> {
+		const transport = new FakeTransport();
+		const { pi, ctx } = await start(
+			{ bridge: { requirePairing: false, ...bridgeConfig } },
+			{ transports: [transport] },
+		);
+		return { pi, ctx, transport };
+	}
+
+	/** Simulates the user message pi emits once a bridge prompt reaches the agent. */
+	async function userMessage(pi: FakePi, ctx: FakeCtx, text: string): Promise<void> {
+		await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } }, ctx);
+	}
+
 	it("blocks every tool on a messenger-originated turn under no-tools", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolPolicy: "no-tools" } });
-		await pi.emit("input", { source: "extension", text: "delete everything" }, ctx);
+		const { pi, ctx, transport } = await startWithFake({ remoteToolPolicy: "no-tools" });
+		await transport.inject({ text: "delete everything" });
+		await userMessage(pi, ctx, "delete everything");
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 
@@ -619,8 +679,9 @@ describe("adapter — remote tool policy (G1)", () => {
 	});
 
 	it("allows a read-only tool on a remote turn under read-only", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolPolicy: "read-only" } });
-		await pi.emit("input", { source: "extension", text: "what changed?" }, ctx);
+		const { pi, ctx, transport } = await startWithFake({ remoteToolPolicy: "read-only" });
+		await transport.inject({ text: "what changed?" });
+		await userMessage(pi, ctx, "what changed?");
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "read", input: {} }, ctx);
 
@@ -628,8 +689,9 @@ describe("adapter — remote tool policy (G1)", () => {
 	});
 
 	it("blocks a mutating tool on a remote turn under read-only", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolPolicy: "read-only" } });
-		await pi.emit("input", { source: "extension", text: "publish it" }, ctx);
+		const { pi, ctx, transport } = await startWithFake({ remoteToolPolicy: "read-only" });
+		await transport.inject({ text: "publish it" });
+		await userMessage(pi, ctx, "publish it");
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 
@@ -637,8 +699,8 @@ describe("adapter — remote tool policy (G1)", () => {
 	});
 
 	it("leaves a locally typed turn unrestricted", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolPolicy: "no-tools" } });
-		await pi.emit("input", { source: "interactive", text: "run the tests" }, ctx);
+		const { pi, ctx } = await startWithFake({ remoteToolPolicy: "no-tools" });
+		await userMessage(pi, ctx, "run the tests");
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 
@@ -646,8 +708,9 @@ describe("adapter — remote tool policy (G1)", () => {
 	});
 
 	it("does not restrict a remote turn under the default policy", async () => {
-		const { pi, ctx } = await start();
-		await pi.emit("input", { source: "extension", text: "go" }, ctx);
+		const { pi, ctx, transport } = await startWithFake({});
+		await transport.inject({ text: "go" });
+		await userMessage(pi, ctx, "go");
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 
@@ -655,20 +718,85 @@ describe("adapter — remote tool policy (G1)", () => {
 	});
 
 	it("clears the remote flag when the turn settles", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolPolicy: "no-tools" } });
-		await pi.emit("input", { source: "extension", text: "go" }, ctx);
+		const { pi, ctx, transport } = await startWithFake({ remoteToolPolicy: "no-tools" });
+		await transport.inject({ text: "go" });
+		await userMessage(pi, ctx, "go");
 		await pi.emit("agent_settled", {}, ctx);
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 
 		expect(result).toBeUndefined();
 	});
+
+	it("does not treat another extension's injected input as a remote turn", async () => {
+		const { pi, ctx } = await startWithFake({ remoteToolPolicy: "no-tools" });
+		await pi.emit("input", { source: "extension", text: "from another extension" }, ctx);
+		await userMessage(pi, ctx, "from another extension");
+
+		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
+
+		expect(result).toBeUndefined();
+	});
+
+	it("rejects a new prompt before injecting when the pending queue is full", async () => {
+		const { pi, ctx, transport } = await startWithFake({ remoteToolPolicy: "no-tools" });
+		for (let i = 0; i < 16; i++) {
+			await transport.inject({ text: `remote ${i}` });
+		}
+		expect(pi.userMessages).toHaveLength(16);
+
+		await transport.inject({ text: "overflow prompt" });
+
+		expect(pi.userMessages).toHaveLength(16);
+		expect(pi.userMessages.some((entry) => entry.text === "overflow prompt")).toBe(false);
+		expect(ctx.notifications.some((entry) => entry.level === "error")).toBe(true);
+
+		// The oldest pending prompt is still tracked as remote, not downgraded to local.
+		await userMessage(pi, ctx, "remote 0");
+		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
+		expect(result).toMatchObject({ block: true });
+	});
+
+	it("does not restrict the in-flight local turn for a queued bridge followUp", async () => {
+		const { pi, ctx, transport } = await startWithFake({ remoteToolPolicy: "no-tools" });
+		await userMessage(pi, ctx, "local work");
+		ctx.idle = false;
+		await transport.inject({ text: "remote follow up" });
+		expect(pi.userMessages.at(-1)).toEqual({ text: "remote follow up", deliverAs: "followUp" });
+
+		const [localResult] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
+		expect(localResult).toBeUndefined();
+
+		ctx.idle = true;
+		await userMessage(pi, ctx, "remote follow up");
+		const [remoteResult] = await pi.emit("tool_call", { toolCallId: "t2", toolName: "bash", input: {} }, ctx);
+		expect(remoteResult).toMatchObject({ block: true });
+	});
 });
 
 describe("adapter — remote tool approval (G1)", () => {
+	async function startWithFake(
+		bridgeConfig: Record<string, unknown>,
+	): Promise<{ pi: FakePi; ctx: FakeCtx; transport: FakeTransport }> {
+		const transport = new FakeTransport();
+		const { pi, ctx } = await start(
+			{ bridge: { requirePairing: false, ...bridgeConfig } },
+			{ transports: [transport] },
+		);
+		return { pi, ctx, transport };
+	}
+
+	async function remoteTurn(
+		bridgeConfig: Record<string, unknown>,
+	): Promise<{ pi: FakePi; ctx: FakeCtx }> {
+		const { pi, ctx, transport } = await startWithFake(bridgeConfig);
+		await transport.inject({ text: "go" });
+		await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: "go" }] } }, ctx);
+		return { pi, ctx };
+	}
+
 	it("asks the operator before running an allowed remote tool", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolApproval: "each" } });
-		await pi.emit("input", { source: "extension", text: "go" }, ctx);
+		const { pi, ctx } = await remoteTurn({ remoteToolApproval: "each" });
 		ctx.confirmResult = true;
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
@@ -679,8 +807,7 @@ describe("adapter — remote tool approval (G1)", () => {
 	});
 
 	it("blocks the tool when the operator declines", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolApproval: "each" } });
-		await pi.emit("input", { source: "extension", text: "go" }, ctx);
+		const { pi, ctx } = await remoteTurn({ remoteToolApproval: "each" });
 		ctx.confirmResult = false;
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
@@ -689,8 +816,8 @@ describe("adapter — remote tool approval (G1)", () => {
 	});
 
 	it("does not ask the operator for a local turn", async () => {
-		const { pi, ctx } = await start({ bridge: { remoteToolApproval: "each" } });
-		await pi.emit("input", { source: "interactive", text: "go" }, ctx);
+		const { pi, ctx } = await startWithFake({ remoteToolApproval: "each" });
+		await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: "go" }] } }, ctx);
 
 		await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 
@@ -698,10 +825,7 @@ describe("adapter — remote tool approval (G1)", () => {
 	});
 
 	it("blocks without asking when the policy already forbids the tool", async () => {
-		const { pi, ctx } = await start({
-			bridge: { remoteToolPolicy: "no-tools", remoteToolApproval: "each" },
-		});
-		await pi.emit("input", { source: "extension", text: "go" }, ctx);
+		const { pi, ctx } = await remoteTurn({ remoteToolPolicy: "no-tools", remoteToolApproval: "each" });
 
 		const [result] = await pi.emit("tool_call", { toolCallId: "t1", toolName: "bash", input: {} }, ctx);
 

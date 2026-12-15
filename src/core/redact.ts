@@ -89,3 +89,13 @@ export function redactWithReport(input: string, options: RedactOptions = {}): Re
 export function redactSecrets(input: string, options: RedactOptions = {}): string {
 	return redactWithReport(input, options).text;
 }
+
+/**
+ * Strips Telegram bot tokens from free-form error strings such as fetch
+ * failures. The generic rules require a full-length secret, so a truncated or
+ * test-shaped token inside a `…/bot<id>:<secret>/…` download URL would slip
+ * through.
+ */
+export function redactTelegramBotToken(input: string): string {
+	return input.replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot[redacted:telegram-token]");
+}

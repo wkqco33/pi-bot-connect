@@ -265,6 +265,38 @@ describe("DiscordGateway — resume and reconnect", () => {
 		second.emitClose(1006, "abnormal closure");
 		expect(h.scheduler.timeoutDelays).toContain(10);
 	});
+
+	it("ignores the close event a deliberately closed socket emits synchronously", async () => {
+		class CloseEchoSocket extends FakeSocket {
+			override close(code?: number, reason?: string): void {
+				super.close(code, reason);
+				this.emitClose(1000, "client closing");
+			}
+		}
+		const sockets: FakeSocket[] = [];
+		const h = setup({
+			backoffMs: [10],
+			createSocket: (url) => {
+				const socket = new CloseEchoSocket(url);
+				sockets.push(socket);
+				return socket;
+			},
+		});
+		const started = h.gateway.start();
+		await flush();
+		sockets[0]?.emit({ op: 10, d: { heartbeat_interval: 40_000 } });
+		sockets[0]?.emit(readyFrame());
+		await started;
+
+		sockets[0]?.emit({ op: 7, d: null });
+
+		// One reconnect timer, not a leaked second timer from a re-entrant close.
+		expect(h.scheduler.timeoutDelays).toEqual([10]);
+		h.scheduler.fireTimeouts(10);
+		await flush();
+		expect(sockets).toHaveLength(2);
+		expect(h.gateway.state).toBe("reconnecting");
+	});
 });
 
 describe("DiscordGateway — failure and shutdown", () => {

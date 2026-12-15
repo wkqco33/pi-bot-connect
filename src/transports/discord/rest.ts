@@ -5,7 +5,9 @@
  * injected, so rate-limit and error handling are testable without a network.
  */
 
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { DISCORD_API_VERSION } from "./normalize.js";
 
 export const DISCORD_API_BASE = `https://discord.com/api/v${DISCORD_API_VERSION}`;
@@ -48,6 +50,34 @@ interface RequestInitLike {
 	readonly method: string;
 	readonly body?: string;
 }
+
+interface DiscordBotManifest {
+	readonly version?: unknown;
+	readonly repository?: unknown;
+}
+
+function repositoryUrl(manifest: DiscordBotManifest): string {
+	const repository = manifest.repository;
+	const raw = typeof repository === "object" && repository !== null
+		? (repository as Record<string, unknown>).url
+		: undefined;
+	if (typeof raw !== "string" || raw.length === 0) return "https://github.com/wkqco33/pi-bot-connect";
+	return raw.replace(/^git\+/, "").replace(/\.git$/, "");
+}
+
+/** Discord expects `DiscordBot (<repo url>, <version>)`; read both from the manifest. */
+function loadUserAgent(): string {
+	try {
+		const path = fileURLToPath(new URL("../../../package.json", import.meta.url));
+		const manifest = JSON.parse(readFileSync(path, "utf8")) as DiscordBotManifest;
+		const version = typeof manifest.version === "string" && manifest.version.length > 0 ? manifest.version : "0.0.0";
+		return `DiscordBot (${repositoryUrl(manifest)}, ${version})`;
+	} catch {
+		return "DiscordBot (https://github.com/wkqco33/pi-bot-connect, 0.0.0)";
+	}
+}
+
+const DISCORD_USER_AGENT = loadUserAgent();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -120,7 +150,7 @@ export class DiscordRest implements DiscordApi {
 					Authorization: `Bot ${this.token}`,
 					"Content-Type": "application/json",
 					// Discord rejects requests without a recognisable user agent.
-					"User-Agent": "DiscordBot (https://github.com/, 0.0.0)",
+					"User-Agent": DISCORD_USER_AGENT,
 				},
 				signal,
 				...(init.body === undefined ? {} : { body: init.body }),

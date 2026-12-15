@@ -63,8 +63,11 @@ function toAttachments(raw: unknown): InboundAttachment[] {
 		if (typeof entry !== "object" || entry === null) continue;
 		const record = entry as Record<string, unknown>;
 		const mediaType = typeof record.content_type === "string" ? record.content_type : "application/octet-stream";
-		const ref =
-			typeof record.url === "string" ? record.url : typeof record.id === "string" ? record.id : undefined;
+		const rawUrl = typeof record.url === "string" ? record.url : undefined;
+		// Discord only serves attachments from its own CDN. Anything else is a
+		// crafted payload (or a future embed path) and must never be fetched.
+		if (rawUrl !== undefined && !isAllowedDiscordAttachmentUrl(rawUrl)) continue;
+		const ref = rawUrl ?? (typeof record.id === "string" ? record.id : undefined);
 		if (ref === undefined) continue;
 		attachments.push({
 			kind: mediaType.startsWith("image/") ? "image" : "file",
@@ -75,6 +78,19 @@ function toAttachments(raw: unknown): InboundAttachment[] {
 		});
 	}
 	return attachments;
+}
+
+const ALLOWED_ATTACHMENT_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+
+/** True only for HTTPS URLs on Discord's own attachment CDN hosts. */
+export function isAllowedDiscordAttachmentUrl(value: string): boolean {
+	let parsed: URL;
+	try {
+		parsed = new URL(value);
+	} catch {
+		return false;
+	}
+	return parsed.protocol === "https:" && ALLOWED_ATTACHMENT_HOSTS.has(parsed.hostname.toLowerCase());
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

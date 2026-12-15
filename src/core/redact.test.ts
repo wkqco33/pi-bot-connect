@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactSecrets, redactWithReport } from "./redact.js";
+import { redactSecrets, redactTelegramBotToken, redactWithReport } from "./redact.js";
 
 describe("redactSecrets", () => {
 	it("redacts Anthropic and OpenAI style keys", () => {
@@ -98,5 +98,22 @@ describe("redactSecrets", () => {
 			rules: [{ name: "custom", pattern: /internal-\d+/g, replacement: "[x]" }],
 		});
 		expect(out).toBe("[x]");
+	});
+});
+
+describe("redactTelegramBotToken", () => {
+	it("strips a token embedded in a download URL", () => {
+		const out = redactTelegramBotToken("fetch failed for https://api.telegram.org/file/bot123:abc_DEF-9/photos/a.jpg");
+		expect(out).not.toContain("123:abc_DEF-9");
+		expect(out).toContain("bot[redacted:telegram-token]");
+	});
+
+	it("strips short and test-shaped tokens too", () => {
+		expect(redactTelegramBotToken("bot6:telegram-test-token")).toBe("bot[redacted:telegram-token]");
+	});
+
+	it("leaves ordinary text alone", () => {
+		const text = "could not reach the attachment host: ECONNREFUSED";
+		expect(redactTelegramBotToken(text)).toBe(text);
 	});
 });

@@ -9,6 +9,7 @@
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { acquireLock, LockHeldError, type LockHandle } from "../../lock.js";
+import { redactTelegramBotToken } from "../../core/redact.js";
 import type {
 	Envelope,
 	EnvelopeHandler,
@@ -188,7 +189,9 @@ export class TelegramTransport implements Transport {
 		try {
 			response = await this.fetchImpl(url, { signal: AbortSignal.timeout(this.attachmentTimeoutMs) });
 		} catch (error) {
-			throw new Error(`could not reach the attachment host: ${String(error)}`);
+			// The download URL embeds the bot token; never forward the URL or a raw
+			// fetch error that might repeat it.
+			throw new Error(`could not reach the attachment host: ${redactTelegramBotToken(String(error))}`);
 		}
 		if (!response.ok) throw new Error(`attachment download failed with status ${response.status}`);
 

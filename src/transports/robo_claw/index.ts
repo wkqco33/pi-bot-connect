@@ -30,12 +30,25 @@ import {
 } from "./server.js";
 
 export const DEFAULT_ROBO_CLAW_PORT = 50052;
-export const DEFAULT_ROBO_CLAW_HOST = "0.0.0.0";
+export const DEFAULT_ROBO_CLAW_HOST = "127.0.0.1";
+
+/** True for addresses that only accept connections from the same machine. */
+export function isLoopbackHost(host: string): boolean {
+	const normalized = host.trim().toLowerCase();
+	return (
+		normalized === "localhost" ||
+		normalized === "::1" ||
+		normalized === "[::1]" ||
+		/^127(?:\.\d{1,3}){3}$/.test(normalized)
+	);
+}
 
 export interface RoboClawTransportOptions {
 	readonly port?: number;
 	readonly host?: string;
 	readonly token?: string;
+	/** Ignored; retained for config compatibility. Non-loopback binds always require a token. */
+	readonly allowInsecure?: boolean;
 	readonly lockDir: string;
 	readonly lockStaleMs?: number;
 	readonly logger: Logger;
@@ -73,6 +86,8 @@ export class RoboClawTransport implements Transport {
 	private messageCounter = 0;
 
 	private readonly activeStreams = new Map<GrpcStreamCall, Set<string>>();
+	/** Per-stream promise chains: one stream's messages never interleave. */
+	private readonly streamQueues = new Map<GrpcStreamCall, Promise<void>>();
 	private pendingOutbound: Array<{ conversationId: string; message: RoboClawChatMessage }> = [];
 
 	constructor(options: RoboClawTransportOptions) {
@@ -88,6 +103,13 @@ export class RoboClawTransport implements Transport {
 
 	async start(handler: EnvelopeHandler): Promise<void> {
 		if (this.started) return;
+		// The gRPC server speaks plaintext. A non-loopback bind without a peer
+		// token would let any host on the network inject prompts into the session.
+		if (!isLoopbackHost(this.host) && this.token === undefined) {
+			throw new Error(
+				`RoboClaw refuses to bind ${this.host} without a peer token. Set PI_ROBO_CLAW_TOKEN.`,
+			);
+		}
 		this.handler = handler;
 
 		const lockPath = join(this.lockDir, `robo_claw-${this.port}.lock`);
@@ -142,6 +164,7 @@ export class RoboClawTransport implements Transport {
 			}
 		}
 		this.activeStreams.clear();
+		this.streamQueues.clear();
 		this.pendingOutbound.length = 0;
 
 		await this.serverAdapter.stop().catch((err) => {
@@ -215,6 +238,7 @@ export class RoboClawTransport implements Transport {
 
 		const onStreamEnd = () => {
 			this.activeStreams.delete(call);
+			this.streamQueues.delete(call);
 		};
 
 		call.on("end", onStreamEnd);
@@ -242,8 +266,18 @@ export class RoboClawTransport implements Transport {
 
 			if (result.kind === "envelope" && this.handler) {
 				rooms.add(result.envelope.conversationId);
-				void this.dispatch(call, this.handler, result.envelope);
+				this.enqueue(call, this.handler, result.envelope);
 			}
+		});
+	}
+
+	/** Serializes deliveries per stream, like the Discord/Telegram transports. */
+	private enqueue(call: GrpcStreamCall, handler: EnvelopeHandler, envelope: Envelope): void {
+		const previous = this.streamQueues.get(call) ?? Promise.resolve();
+		const task = previous.then(() => this.dispatch(call, handler, envelope));
+		this.streamQueues.set(call, task);
+		void task.then(() => {
+			if (this.streamQueues.get(call) === task) this.streamQueues.delete(call);
 		});
 	}
 

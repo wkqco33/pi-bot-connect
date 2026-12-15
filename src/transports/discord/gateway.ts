@@ -220,9 +220,20 @@ export class DiscordGateway {
 			const socket = this.options.createSocket(`${url}${separator}v=${DISCORD_API_VERSION}&encoding=json`);
 			this.socket = socket;
 			socket.onOpen(() => this.options.hooks.log.debug("discord gateway socket open"));
-			socket.onMessage((data) => this.handleMessage(data));
-			socket.onError((error) => this.options.hooks.log.warn("discord gateway socket error", { error: error.message }));
-			socket.onClose((code, reason) => this.handleClose(code, reason));
+			// A socket we deliberately closed (reconnect/stop) may still emit close
+			// or error synchronously. Ignore anything from a socket that is no longer
+			// the active one, or reconnect() would re-enter itself and leak a timer.
+			socket.onMessage((data) => {
+				if (this.socket === socket) this.handleMessage(data);
+			});
+			socket.onError((error) => {
+				if (this.socket === socket) {
+					this.options.hooks.log.warn("discord gateway socket error", { error: error.message });
+				}
+			});
+			socket.onClose((code, reason) => {
+				if (this.socket === socket) this.handleClose(code, reason);
+			});
 		});
 	}
 
